@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xnc-tools"
 version = "0.1.0"
-description = "Read, harmonise, subset, aggregate, re-centre and regrid NetCDF data into analysis-ready xarray objects, and map them with cartopy."
+description = "Read, harmonise, subset, aggregate, re-centre, regrid and write NetCDF data as analysis-ready xarray objects, with grid utilities and cartopy maps."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -15,7 +15,7 @@ authors = [
 maintainers = [
     { name = "Arthur Hrast Essenfelder", email = "arthur.essenfelder@gmail.com" },
 ]
-keywords = ["netcdf", "xarray", "dask", "climate", "drought", "dekad", "geospatial", "cartopy"]
+keywords = ["netcdf", "xarray", "dask", "climate", "drought", "dekad", "geospatial", "cartopy", "zonal statistics"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -35,9 +35,10 @@ dependencies = [
 
 [project.optional-dependencies]
 plots = ["matplotlib", "cartopy", "seaborn"]
+vector = ["geopandas>=0.14", "shapely>=2.0"]
 cftime = ["cftime"]
-test = ["pytest", "cftime"]
-all = ["xnc-tools[plots,cftime]"]
+test = ["pytest", "cftime", "regionmask"]
+all = ["xnc-tools[plots,vector,cftime]"]
 
 [project.urls]
 Repository = "https://github.com/artessen/xnc-tools"

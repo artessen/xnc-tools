@@ -167,6 +167,17 @@ def read_nc_xr(file,
     if actual_renames:
         xrnc = xrnc.rename(actual_renames)
 
+    # Falling back to CF metadata for any canonical name still missing
+    # (e.g. 'rlat', 'nav_lat', 'XTIME' carrying standard_name or units)
+    cf_axes = find_axes(xrnc)
+    dims_set = set(xrnc.sizes.keys())
+    cf_renames = {
+        src: dst for dst, src in cf_axes.items()
+        if src is not None and src != dst and src in dims_set and dst not in dims_set
+    }
+    if cf_renames:
+        xrnc = xrnc.rename(cf_renames)
+
     # Re-attaching canonical time attributes after auto-decoding
     if decode_time and 'time' in xrnc.sizes:
         time_attrs = dict(xrnc['time'].attrs)
@@ -414,3 +425,39 @@ def id_dekad(time):
     dekad_ids = np.argmax(in_dekad, axis=1) + 1
     # Return the results
     return dekad_ids.tolist()
+
+# Function to identify the time, latitude and longitude dimensions from CF metadata
+def find_axes(ds):
+    """
+    Identifies the time, latitude and longitude dimensions of a dataset from their CF
+    metadata rather than their names, checking in order: the standard_name attribute
+    ('time', 'latitude', 'longitude'), the units attribute ('degrees_north',
+    'degrees_east', or a CF 'since' time unit), and, for time only, axis='T'.
+    axis='X'/'Y' alone is not used, because projected grids carry it on coordinates
+    that are not longitudes or latitudes.
+    read_nc_xr calls this function after its name-based renaming, so that dimensions
+    with unusual names are still recognised when their metadata identify them.
+    :param ds: xarray.Dataset or DataArray, or a path to a NetCDF file
+    :return: dict {'time': name, 'lat': name, 'lon': name}, with None for any axis
+             that could not be identified; only dimensions are considered
+    """
+    if isinstance(ds, (str, os.PathLike)):
+        with xr.open_dataset(ds, decode_times=False) as opened:
+            return find_axes(opened)
+    found = {'time': None, 'lat': None, 'lon': None}
+    for name in ds.dims:
+        if name not in ds.coords:
+            continue
+        attrs = ds[name].attrs
+        std = str(attrs.get('standard_name', '')).lower()
+        units = str(attrs.get('units', '')).lower()
+        # Decoded time coordinates keep their units in .encoding, not in .attrs
+        enc_units = str(ds[name].encoding.get('units', '')).lower()
+        axis = str(attrs.get('axis', '')).upper()
+        if found['lat'] is None and (std == 'latitude' or units in ('degrees_north', 'degree_north', 'degrees_n', 'degree_n')):
+            found['lat'] = name
+        elif found['lon'] is None and (std == 'longitude' or units in ('degrees_east', 'degree_east', 'degrees_e', 'degree_e')):
+            found['lon'] = name
+        elif found['time'] is None and (std == 'time' or ' since ' in units or ' since ' in enc_units or axis == 'T'):
+            found['time'] = name
+    return found
