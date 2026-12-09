@@ -156,7 +156,7 @@ The operations below always run in this order, whatever combination of arguments
 
 ### Temporal aggregation
 
-Any pandas offset alias accepted by `xarray.Dataset.resample` can be given as `agg_freq`, for example `"MS"` for monthly totals stamped at the start of the month, or `"YS"` for annual values. `agg_fun` names the reducer. For `sum` and `count`, `min_count` sets the minimum number of valid values a period needs to produce a non-missing result, which keeps a month with one valid day from turning into a near-zero total.
+Any pandas offset alias accepted by `xarray.Dataset.resample` can be given as `agg_freq`, for example `"MS"` for monthly totals stamped at the start of the month, or `"YS"` for annual values. `agg_fun` names the reducer. For `sum` and `count`, `min_count` sets the minimum number of valid values a period needs to produce a non-missing result (dekads included), which keeps a month with one valid day from turning into a near-zero total. Without it, xarray returns 0 for a period whose values are all missing.
 
 ```python
 # Monthly precipitation totals, requiring at least 25 valid days per month
