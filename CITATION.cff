@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "xnc-tools: analysis-ready NetCDF reading and mapping for xarray"
+type: software
+authors:
+  - family-names: "Hrast Essenfelder"
+    given-names: "Arthur"
+    affiliation: "European Commission, Joint Research Centre (JRC)"
+    email: "arthur.hrast-essenfelder@ec.europa.eu"
+version: "0.1.0"
+license: EUPL-1.2
+repository-code: "https://github.com/artessen/xnc-tools"
+keywords:
+  - netcdf
+  - xarray
+  - dask
+  - climate data
+  - dekad
+  - drought monitoring

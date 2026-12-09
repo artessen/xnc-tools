@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xnc-tools"
+version = "0.1.0"
+description = "Read, harmonise, subset, aggregate, re-centre and regrid NetCDF data into analysis-ready xarray objects, and map them with cartopy."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Arthur Hrast Essenfelder", email = "arthur.hrast-essenfelder@ec.europa.eu" },
+]
+maintainers = [
+    { name = "Arthur Hrast Essenfelder", email = "arthur.essenfelder@gmail.com" },
+]
+keywords = ["netcdf", "xarray", "dask", "climate", "drought", "dekad", "geospatial", "cartopy"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: European Union Public Licence 1.2 (EUPL 1.2)",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Scientific/Engineering :: Hydrology",
+]
+dependencies = [
+    "numpy",
+    "xarray",
+    "dask",
+    "netCDF4",
+    "h5netcdf",
+]
+
+[project.optional-dependencies]
+plots = ["matplotlib", "cartopy", "seaborn"]
+cftime = ["cftime"]
+test = ["pytest", "cftime"]
+all = ["xnc-tools[plots,cftime]"]
+
+[project.urls]
+Repository = "https://github.com/artessen/xnc-tools"
+Issues = "https://github.com/artessen/xnc-tools/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
