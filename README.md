@@ -48,7 +48,7 @@ This is a research tool. It is not the operational EDO/GDO production chain, and
 The package requires Python 3.10 or later.
 
 ```bash
-# Reader only (numpy, xarray, dask, netCDF4, h5netcdf)
+# Core (numpy, scipy, xarray, dask, netCDF4, h5netcdf)
 pip install "git+https://github.com/artessen/xnc-tools.git"
 
 # Reader and plotting (adds matplotlib, cartopy, seaborn)
@@ -64,7 +64,7 @@ pip install "xnc-tools[all] @ git+https://github.com/artessen/xnc-tools.git"
 With conda, install the heavy dependencies from conda-forge first and the package on top:
 
 ```bash
-conda install -c conda-forge xarray dask netcdf4 h5netcdf cftime cartopy seaborn geopandas
+conda install -c conda-forge xarray scipy dask netcdf4 h5netcdf cftime cartopy seaborn geopandas
 pip install --no-deps "git+https://github.com/artessen/xnc-tools.git"
 ```
 
