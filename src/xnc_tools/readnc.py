@@ -63,8 +63,8 @@ def read_nc_xr(file,
     :param min_count: integer (default None); minimum number of valid (non-NaN) values
                       required for a sum or count aggregation to return a non-NaN
                       result. Forwarded to xarray's resample(...).sum(min_count=...)
-                      / .count(min_count=...). Ignored for other agg_funs and for
-                      dekad aggregation.
+                      / .count(min_count=...), including for dekad aggregation.
+                      Ignored for other agg_funs.
     :param out_dim: list [nlon, nlat] of integers defining the output grid dimensions;
                     if None, no regridding is performed (e.g. [1440, 720])
     :param res_method: string defining the resampling method passed to xarray.interp
@@ -213,7 +213,7 @@ def read_nc_xr(file,
     # Aggregating along time, if requested
     if agg_freq is not None and agg_fun is not None:
         if agg_freq == 'dekad':
-            xrnc = _aggregate_dekad(xrnc, agg_fun=agg_fun)
+            xrnc = _aggregate_dekad(xrnc, agg_fun=agg_fun, min_count=min_count)
         else:
             resampled = xrnc.resample(time=agg_freq)
             # min_count is meaningful only for sum/count
@@ -307,7 +307,7 @@ def read_nc_xr(file,
     return xrnc
 
 # Function to aggregate an xarray dataset over JRC dekad periods
-def _aggregate_dekad(xrnc, agg_fun):
+def _aggregate_dekad(xrnc, agg_fun, min_count=None):
     """
     Aggregates an xarray.Dataset over dekad periods (10-day windows: days 1-10,
     11-20, 21-end-of-month within each calendar month, 36 dekads per year).
@@ -316,6 +316,8 @@ def _aggregate_dekad(xrnc, agg_fun):
     when the input time series spans non-contiguous years.
     :param xrnc: xarray.Dataset with a 'time' dimension
     :param agg_fun: string from _VALID_AGG_FUNS
+    :param min_count: integer or None; for 'sum' and 'count', minimum number of valid values a dekad needs
+                      for a non-missing result (default None, as xarray: an all-missing dekad sums to 0)
     :return: aggregated xarray.Dataset with a 'time' coordinate set to the first
              observed timestamp within each dekad
     """
@@ -336,7 +338,10 @@ def _aggregate_dekad(xrnc, agg_fun):
     original_times = times.values
     xrnc = xrnc.assign_coords(time=('time', id_dekads))
     grouped = xrnc.groupby('time')
-    xrnc = getattr(grouped, agg_fun)()
+    if agg_fun in ('sum', 'count') and min_count is not None:
+        xrnc = getattr(grouped, agg_fun)(min_count=min_count)
+    else:
+        xrnc = getattr(grouped, agg_fun)()
     # Restoring real timestamps
     unique_ids, first_idx = np.unique(id_dekads, return_index=True)
     # Matching the post-groupby time order

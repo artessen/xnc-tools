@@ -114,3 +114,18 @@ def test_id_dekad_cftime(calendar, start, expected):
         xr.date_range(start, periods=len(expected), calendar=calendar, use_cftime=True), dims="time"
     )
     assert id_dekad(t) == expected
+
+
+def test_dekad_min_count_keeps_missing_dekads(tmp_path):
+    f = _write_daily(tmp_path / "gap.nc")
+    ds = xr.open_dataset(f).load()
+    ds["tp"][0:10] = np.nan                      # the whole first dekad is missing
+    ds["tp"][10:15] = np.nan                     # half of the second dekad is missing
+    g = tmp_path / "gap2.nc"
+    ds.to_netcdf(g)
+    plain = read_nc_xr(str(g), agg_freq="dekad", agg_fun="sum", load=True)["tp"].isel(lat=0, lon=0).values
+    kept = read_nc_xr(str(g), agg_freq="dekad", agg_fun="sum", min_count=1, load=True)["tp"].isel(lat=0, lon=0).values
+    assert plain[0] == 0.0                         # xarray default: all-missing sums to 0
+    assert np.isnan(kept[0]) and kept[1] == 5.0 and kept[2] == 11.0
+    strict = read_nc_xr(str(g), agg_freq="dekad", agg_fun="sum", min_count=8, load=True)["tp"].isel(lat=0, lon=0).values
+    assert np.isnan(strict[1]) and strict[2] == 11.0
