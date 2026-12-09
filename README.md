@@ -5,7 +5,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)
 <!-- TODO: add the Zenodo DOI badge after the first release -->
 
-**Analysis-ready NetCDF for xarray, in one call.** `xnc-tools` reads one or many NetCDF files into an `xarray.Dataset` with canonical `(time, lat, lon)` names, a decoded time axis and sorted coordinates, and then optionally subsets it in space and time, aggregates it in time (including the 10-day **dekads** used in drought monitoring), re-centres the longitudes between the 0 to 360 and -180 to 180 conventions, and regrids it. An optional plotting module turns the result into publication-ready maps, panels and animations with cartopy.
+**Analysis-ready NetCDF for xarray, in one call.** `xnc-tools` reads one or many NetCDF files into an `xarray.Dataset` with canonical `(time, lat, lon)` names, a decoded time axis and sorted coordinates, and then optionally subsets it in space and time, aggregates it in time (including the 10-day **dekads** used in drought monitoring), re-centres the longitudes between the 0 to 360 and -180 to 180 conventions, and regrids it. `write_nc_xr` writes results back as compressed, CF-compliant NetCDF-4, and a small set of grid utilities computes exact cell areas, area-weighted spatial means and nearest-neighbour grid matching. Station values come out with `extract_points`, and an optional vector module clips grids to polygons and computes zonal statistics (a time series per country or basin) with exact partial-cell coverage. An optional plotting module turns the result into publication-ready maps, panels and animations with cartopy.
 
 It is the data layer of [`xnc-drought`](https://github.com/artessen/xnc-drought), a parallel engine for standardised drought indices (SPI, SPEI, SSMI, SQI), and is published on its own because the same reading problems come up in almost any gridded climate workflow.
 
@@ -16,6 +16,10 @@ It is the data layer of [`xnc-drought`](https://github.com/artessen/xnc-drought)
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Reading data with `read_nc_xr`](#reading-data-with-read_nc_xr)
+- [Writing data with `write_nc_xr`](#writing-data-with-write_nc_xr)
+- [Grid utilities](#grid-utilities)
+- [Values at stations: `extract_points`](#values-at-stations-extract_points)
+- [Polygons: clipping and zonal statistics](#polygons-clipping-and-zonal-statistics)
 - [Dekads and `id_dekad`](#dekads-and-id_dekad)
 - [Maps, panels and animations](#maps-panels-and-animations)
 - [Working with large data](#working-with-large-data)
@@ -50,6 +54,9 @@ pip install "git+https://github.com/artessen/xnc-tools.git"
 # Reader and plotting (adds matplotlib, cartopy, seaborn)
 pip install "xnc-tools[plots] @ git+https://github.com/artessen/xnc-tools.git"
 
+# Reader and polygon tools (adds geopandas, shapely)
+pip install "xnc-tools[vector] @ git+https://github.com/artessen/xnc-tools.git"
+
 # Everything, including cftime for non-standard calendars
 pip install "xnc-tools[all] @ git+https://github.com/artessen/xnc-tools.git"
 ```
@@ -57,7 +64,7 @@ pip install "xnc-tools[all] @ git+https://github.com/artessen/xnc-tools.git"
 With conda, install the heavy dependencies from conda-forge first and the package on top:
 
 ```bash
-conda install -c conda-forge xarray dask netcdf4 h5netcdf cftime cartopy seaborn
+conda install -c conda-forge xarray dask netcdf4 h5netcdf cftime cartopy seaborn geopandas
 pip install --no-deps "git+https://github.com/artessen/xnc-tools.git"
 ```
 
@@ -66,7 +73,7 @@ For development:
 ```bash
 git clone https://github.com/artessen/xnc-tools.git
 cd xnc-tools
-pip install -e ".[test,plots]"
+pip install -e ".[test,plots,vector]"
 pytest
 ```
 
@@ -131,7 +138,7 @@ The operations below always run in this order, whatever combination of arguments
 
 1. **Open** the file(s) with `xr.open_mfdataset(combine="by_coords", chunks="auto")`, so many files behave as one lazy dataset.
 2. **Re-chunk** if `chunk_dim` is given.
-3. **Rename** dimensions to canonical names: `longitude`, `long`, `x` become `lon`; `latitude`, `y` become `lat`; `valid_time`, `tim`, `t` become `time`. A rename is skipped when the canonical name already exists.
+3. **Rename** dimensions to canonical names: `longitude`, `long`, `x` become `lon`, `latitude` and `y` become `lat`, and `valid_time`, `tim`, `t` become `time`. Any canonical name still missing is then looked up in the CF metadata with `find_axes` (see below), so dimensions such as `nav_lat` or `XTIME` are recognised from their `standard_name` or `units`. A rename is skipped when the canonical name already exists.
 4. **Decode time** from the CF metadata (datetime64 or cftime), then re-attach `long_name` and `axis` attributes.
 5. **Sort** along `lat`, `lon` and `time`. Latitudes stored north to south become ascending, so `bbox` slices always work.
 6. **Subset latitude and time** with `bbox[2:4]` and `tbox`.
@@ -171,6 +178,15 @@ The special value `agg_freq="dekad"` aggregates into dekads (see [Dekads](#dekad
 
 Regridding here is interpolation, not conservative remapping. For fluxes and totals (precipitation, radiation) where the area integral must be preserved, use conservative regridding with xESMF or `cdo remapcon` instead.
 
+### Recognising axes from CF metadata: `find_axes`
+
+`find_axes(ds)` returns `{"time": ..., "lat": ..., "lon": ...}`, identifying each dimension from its CF `standard_name` (`time`, `latitude`, `longitude`), then its `units` (`degrees_north`, `degrees_east`, or a `<unit> since <date>` time unit), then, for time only, `axis="T"`. It accepts a dataset or a file path. `axis="X"`/`"Y"` alone is deliberately ignored, because projected grids use it on coordinates that are not longitudes and latitudes.
+
+```python
+from xnc_tools import find_axes
+find_axes("ocean_model_output.nc")   # {'time': 'time_counter', 'lat': 'nav_lat', 'lon': 'nav_lon'}
+```
+
 ### Chunking and engines
 
 Files are opened with `chunks="auto"`. To control the chunk layout, for example to put the whole time series of a pixel in one chunk before a per-pixel operation, pass `chunk_dim` and `chunk_size`:
@@ -185,6 +201,141 @@ ds = read_nc_xr("spei_inputs.nc", chunk_dim=["time", "lat", "lon"], chunk_size=[
 ### What the output looks like
 
 The result is a lazy `xarray.Dataset` (unless `load=True`) whose variables use `(time, lat, lon)` dimensions in ascending order, with the global attributes of the source file kept. Variable-level attributes survive subsetting, re-centring and sorting. Whether they survive `resample`, `groupby` and `interp` depends on the operation and on the `xarray` version and its `keep_attrs` option, so check units after an aggregation before relying on them downstream.
+
+## Writing data with `write_nc_xr`
+
+`write_nc_xr` is the counterpart of `read_nc_xr`. It writes a `Dataset` or `DataArray` to NetCDF-4 with the settings that are easy to forget:
+
+- zlib compression (`complevel=5` by default) of every data variable,
+- floating-point variables stored as `float32` (`dtype="float32"`, or `None` to keep the in-memory type), which halves the size of `float64` data,
+- CF attributes (`standard_name`, `long_name`, `units`, `axis`) on `lon`, `lat` and `time` where missing, which CDO and GIS tools need to recognise the grid,
+- no `_FillValue` on coordinates, which CF does not allow,
+- optional time `units` and `calendar` on disk, extra global attributes, and a timestamped line in the CF `history` attribute,
+- no silent overwrite: an existing file raises `FileExistsError` unless `overwrite=True`.
+
+Dask-backed data are written chunk by chunk without being loaded into memory first.
+
+```python
+from xnc_tools import read_nc_xr, write_nc_xr
+
+monthly = read_nc_xr("tp_daily_*.nc", agg_freq="MS", agg_fun="sum", min_count=25)
+write_nc_xr(
+    monthly, "tp_monthly.nc",
+    time_units="days since 1970-01-01",
+    attrs={"source": "ERA5 daily totals aggregated with xnc-tools"},
+)
+
+# A DataArray needs a name, either its own or var_name
+write_nc_xr(spi03, "spi03.nc", var_name="spi03", overwrite=True)
+```
+
+## Grid utilities
+
+Three helpers for regular latitude/longitude grids, all working on `DataArray` or `Dataset` objects with `lat` and `lon` coordinates (other names can be passed with `lat_name` and `lon_name`).
+
+### `cell_area`: exact area of every grid cell
+
+```python
+from xnc_tools import cell_area
+
+area = cell_area(ds, unit="km2")        # DataArray (lat, lon), units "km2"; also "m2" or "ha"
+drought_area = area.where(spi03 < -1).sum(["lat", "lon"])   # area in drought per time step
+```
+
+The area of a cell on a sphere of radius $R$ is
+
+$$A = R^2 \, \Delta\lambda \, \left[\sin\varphi_{N} - \sin\varphi_{S}\right]$$
+
+with $\Delta\lambda$ the cell width in radians and $\varphi_{N}$, $\varphi_{S}$ the latitudes of its northern and southern edges. Edges are taken halfway between neighbouring cell centres and clipped to $\pm 90^\circ$, so unevenly spaced latitudes (for example Gaussian grids) are handled, and the areas of a global grid add up to $4 \pi R^2$. The default radius is 6371.0 km (`radius_km`).
+
+### `field_mean`: area-weighted spatial mean
+
+```python
+from xnc_tools import field_mean
+
+europe_spi = field_mean(spi03.sel(lat=slice(35, 72), lon=slice(-25, 45)))   # time series
+```
+
+`field_mean` averages over `lat` and `lon`, weighting each cell by its area, as CDO `fldmean` does. Missing cells drop out together with their weights, so a masked field (land only, a country) is averaged over its valid cells. `weights="coslat"` uses the cosine of latitude instead, `weights=None` gives an unweighted mean, and any `DataArray` of weights can be passed. Unweighted means over large latitude ranges overweight the high latitudes, which is the usual reason to use this function.
+
+### `match_grid`: snap a layer onto a reference grid
+
+```python
+from xnc_tools import match_grid
+
+mask_on_spei_grid = match_grid(land_sea_mask, spei)
+```
+
+Layers that should share a grid often differ in small ways: coordinates that disagree in the seventh decimal, a duplicated row, reversed latitudes, or a slightly larger extent. `match_grid` casts the coordinates to `float64`, drops duplicates, sorts, and reindexes onto the reference `lat`/`lon` by nearest neighbour within a tolerance (half the smallest reference spacing by default). Target cells with no source within the tolerance become missing values. It does not change the resolution: for that, use `read_nc_xr(out_dim=...)`, xESMF or CDO.
+
+## Values at stations: `extract_points`
+
+`extract_points` pulls a gridded field at point locations, for comparison with station records or for site time series. Every other dimension (for example time) is kept, and the result has a `point` dimension that converts directly into a table.
+
+```python
+from xnc_tools import read_nc_xr, extract_points
+
+spei = read_nc_xr("spei03_*.nc")["spei"]
+sites = extract_points(spei, lon=[12.50, 2.35], lat=[41.90, 48.86], names=["Rome", "Paris"])
+table = sites.to_pandas()          # rows: time, columns: Rome, Paris
+
+# From a GeoDataFrame of stations, in any CRS, labelled by a column
+stations = extract_points(spei, points=gauges_gdf, name_column="station_id", tolerance=0.3)
+```
+
+With `method="nearest"` (default) each point takes the value of the cell whose centre is closest, and the centre is returned as `cell_lon`/`cell_lat` so the match can be checked. `tolerance` (degrees) leaves points too far from any cell centre missing, which catches stations outside the domain. With `method="linear"` values are interpolated bilinearly between the four surrounding centres. Point longitudes are converted to the convention of the data, so -180 to 180 points work on 0 to 360 grids and the other way round.
+
+Nearest-neighbour extraction returns the value of the selected cell even if it is missing, for example a coastal station whose nearest cell is sea. Linear interpolation returns a missing value whenever one of the four surrounding cells is missing.
+
+## Polygons: clipping and zonal statistics
+
+The `xnc_tools.vector` module needs the `vector` extra (geopandas and shapely). Polygons can be a file path (any format geopandas reads, with `layer` for multi-layer files), a `GeoDataFrame`, a `GeoSeries`, a shapely geometry or a list of geometries. They are re-projected to EPSG:4326 if needed, invalid geometries are repaired, and the polygons and the grid are matched whichever longitude convention the data use.
+
+```python
+from xnc_tools.vector import coverage_fraction, clip_to_polygons, zonal_stats
+```
+
+### Coverage fractions
+
+Everything in the module rests on one quantity: the fraction of each grid cell covered by a polygon, computed as the exact area of intersection between the cell and the polygon in the lon/lat plane (the approach of exactextract). A cell half inside a border gets 0.5, not 0 or 1, which matters for small regions on coarse grids, where centre-in-polygon masks can miss a country entirely. `coverage_fraction(da, polygons)` returns these fractions for the union of the polygons as a `(lat, lon)` array.
+
+### `clip_to_polygons`
+
+```python
+italy = clip_to_polygons(spei, "italy.gpkg")              # mask + crop to the bounding box
+italy_centres = clip_to_polygons(spei, italy_gdf, all_touched=False)
+italy_mostly = clip_to_polygons(spei, italy_gdf, min_fraction=0.5)
+```
+
+Cells outside the polygons become missing values, and the result is cropped to the rows and columns that keep data (`crop=False` keeps the full grid). Three rules decide which cells are kept: every cell the polygons touch (`all_touched=True`, the default, as in rgeoproc and GDAL), cells whose centre falls inside (`all_touched=False`), or cells covered by at least a given fraction (`min_fraction`). Dask-backed data stay lazy.
+
+### `zonal_stats`
+
+```python
+import geopandas as gpd
+basins = gpd.read_file("basins.gpkg")
+
+out = zonal_stats(spei, basins, stats=("mean", "min", "area"), id_column="basin_id")
+df = out.to_dataframe()            # one row per (region, time)
+out["mean"].sel(region="Po")       # SPEI-3 time series of one basin
+```
+
+The result is a `Dataset` with one variable per statistic and a `region` dimension in place of `lat`/`lon`. With $c$ the covered fraction of a cell and $a$ its area from `cell_area`:
+
+| Statistic | Definition |
+|---|---|
+| `mean` | Weighted mean with weights $c\,a$ (`weights="area"`, default) or $c$ (`weights="coverage"`, as exactextract and rgeoproc) |
+| `std` | Weighted standard deviation with the same weights |
+| `sum` | $\sum c\,x$: the polygon's share of per-cell quantities such as population counts |
+| `min`, `max` | Over the cells the polygon covers |
+| `count` | $\sum c$ over valid cells, an equivalent number of cells |
+| `area` | $\sum c\,a$ over valid cells, in km², the valid area of the region |
+
+Missing cells are skipped. Cells covered by `min_fraction` or less can be excluded. A region that does not overlap the grid gets missing values and a warning. Each region is processed on the sub-grid of its bounding box. The coverage step dominates the cost and does not depend on the number of time steps: for all 177 Natural Earth 110m countries it took about 3 s on a global 0.25° grid and 11 s on a 0.1° grid on a single core of a desktop workstation. Dask-backed inputs stay lazy until computed.
+
+On a lat/lon grid the default `weights="area"` is the right choice: cells shrink towards the poles, and coverage-only weights give high-latitude cells too much weight.
+
+**Validation.** The `area` of every Natural Earth 110m country on 0.25° and 0.1° grids agrees with pyproj's spherical polygon areas to a median relative difference of 2e-6 and at most 1e-4, once polygon edges are treated as straight lines in lon/lat in both. Without that the largest difference is 0.4%, for countries with long straight borders (such as Western Sahara), which pyproj treats as great circles. The tests also compare fractions with regionmask's sub-sampled approximation, and the centre rule with regionmask's centre mask.
 
 ## Dekads and `id_dekad`
 
@@ -211,7 +362,7 @@ The `xnc_tools.plots` module needs the `plots` extra and is imported explicitly:
 from xnc_tools.plots import plot1xr, plotPanel, plot_regions_on_map, custom_cmap, alpha_cmap
 ```
 
-All functions take an `xarray.DataArray` on a regular latitude/longitude grid with -180 to 180 longitudes (re-centre with `read_nc_xr(..., centred="atlantic")` first). They return the `matplotlib` figure and never call `plt.show()`.
+All map functions take an `xarray.DataArray` on a regular latitude/longitude grid with -180 to 180 longitudes (re-centre with `read_nc_xr(..., centred="atlantic")` first). They return the `matplotlib` figure and never call `plt.show()`.
 
 ### `plot1xr`: one map, an animation, or a composite
 
@@ -309,7 +460,7 @@ pip install -e ".[test,plots]"
 pytest
 ```
 
-The tests build small synthetic NetCDF files on the fly and check renaming, sorting, subsetting, re-centring, monthly and dekadal aggregation (including a leap year), regridding, multi-file reading, dekad IDs for Gregorian, `noleap` and `360_day` calendars, that the map functions render, and that `plot_regions_on_map` accepts both bounding-box formats and rejects malformed boxes. Continuous integration runs them on Python 3.10 to 3.13.
+The tests build small synthetic NetCDF files on the fly and check renaming, sorting, subsetting, re-centring, monthly and dekadal aggregation (including a leap year), regridding, multi-file reading, CF-based axis detection, the encoding, attributes and overwrite protection of `write_nc_xr`, cell areas that add up to the sphere, area-weighted and masked means, grid matching with noisy, duplicated and reversed coordinates, point extraction (exact bilinear values on an analytic field, longitude conventions, tolerance, CRS re-projection), coverage fractions (aligned, offset and triangular polygons, polygons across Greenwich on 0 to 360 grids, repaired self-intersecting polygons), clipping rules, zonal statistics against analytic area-weighted means and the area of the sphere, lazy against eager results, dekad IDs for Gregorian, `noleap` and `360_day` calendars, that the map functions render, and that `plot_regions_on_map` accepts both bounding-box formats and rejects malformed boxes. Continuous integration runs them on Python 3.10 to 3.13.
 
 ## Citing
 
