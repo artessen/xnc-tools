@@ -124,7 +124,7 @@ read_nc_xr(
     res_method="linear",  # interpolation method passed to xarray.interp
     extrapolate=False,
     endpoint=False,
-    centred=None,         # "atlantic" (-180..180) or "pacific" (0..360)
+    centred=None,         # "atlantic" (-180..180) or "pacific" (0..360); alias: centered
     chunk_dim=None,       # e.g. ["time"] or ["lat", "lon"]
     chunk_size=None,      # one integer per entry of chunk_dim
     engine=None,          # netcdf4 | h5netcdf | scipy | zarr | None (auto)
@@ -170,7 +170,7 @@ The special value `agg_freq="dekad"` aggregates into dekads (see [Dekads](#dekad
 
 ### Longitude re-centring
 
-`centred="atlantic"` converts 0 to 360 longitudes into -180 to 180 (Greenwich at the centre, the usual choice for Europe and Africa). `centred="pacific"` converts -180 to 180 into 0 to 360 (the antimeridian at the centre, convenient for the Pacific). Coordinate attributes are preserved and the axis is re-sorted.
+`centred="atlantic"` (also accepted as `centered="atlantic"`) converts 0 to 360 longitudes into -180 to 180 (Greenwich at the centre, the usual choice for Europe and Africa). `centred="pacific"` converts -180 to 180 into 0 to 360 (the antimeridian at the centre, convenient for the Pacific). Coordinate attributes are preserved and the axis is re-sorted.
 
 ### Regridding
 
