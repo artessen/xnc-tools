@@ -129,3 +129,11 @@ def test_dekad_min_count_keeps_missing_dekads(tmp_path):
     assert np.isnan(kept[0]) and kept[1] == 5.0 and kept[2] == 11.0
     strict = read_nc_xr(str(g), agg_freq="dekad", agg_fun="sum", min_count=8, load=True)["tp"].isel(lat=0, lon=0).values
     assert np.isnan(strict[1]) and strict[2] == 11.0
+
+
+def test_centered_alias(daily_nc):
+    a = read_nc_xr(str(daily_nc), centred="atlantic", bbox=[-60, 60, -50, 50])
+    b = read_nc_xr(str(daily_nc), centered="atlantic", bbox=[-60, 60, -50, 50])
+    xr.testing.assert_identical(a, b)
+    with pytest.raises(ValueError, match="disagree"):
+        read_nc_xr(str(daily_nc), centred="atlantic", centered="pacific")

@@ -23,6 +23,7 @@ def read_nc_xr(file,
                chunk_size=None,
                engine=None,
                load=False,
+               centered=None,
 ):
     """
     Reads a NetCDF file (or a list of NetCDF files) into an xarray.Dataset under a
@@ -94,6 +95,7 @@ def read_nc_xr(file,
                    auto-selects (recommended)
     :param load: boolean defining whether to materialise the dataset in memory before
                  returning
+    :param centered: alias of centred (American spelling); pass one or the other
     :return: returns an xarray.Dataset with canonical (lat, lon, time) dimension names
 
     Notes:
@@ -113,6 +115,8 @@ def read_nc_xr(file,
             f"agg_fun='{agg_fun}' is not supported. "
             f"Valid values: {_VALID_AGG_FUNS}."
         )
+    # Resolving the centred/centered alias, then validating the value
+    centred = resolve_centred(centred, centered)
     # Validating the centred argument
     if centred is not None and centred not in ('atlantic', 'pacific'):
         raise ValueError(
@@ -466,3 +470,16 @@ def find_axes(ds):
         elif found['time'] is None and (std == 'time' or ' since ' in units or ' since ' in enc_units or axis == 'T'):
             found['time'] = name
     return found
+
+# Function to resolve the centred/centered alias of the longitude re-centring option
+def resolve_centred(centred=None, centered=None):
+    """
+    Returns the longitude re-centring option given either as `centred` or as its alias
+    `centered`. Passing both with different values raises a ValueError.
+    :param centred: None, 'atlantic' or 'pacific'
+    :param centered: alias of centred
+    :return: the resolved value (None, 'atlantic' or 'pacific')
+    """
+    if centred is not None and centered is not None and centred != centered:
+        raise ValueError(f"centred={centred!r} and centered={centered!r} disagree; pass only one of them.")
+    return centred if centred is not None else centered
