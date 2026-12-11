@@ -39,8 +39,6 @@ Gridded products from different providers rarely agree on the small things: ERA5
 
 `xnc-tools` was developed by Arthur Hrast Essenfelder, Scientific Project Officer at the European Commission's Joint Research Centre (JRC), Disaster Risk Management Unit, as part of the scientific work supporting the Copernicus Emergency Management Service (CEMS) European and Global Drought Observatories (EDO and GDO). It is the input layer of the `xnc-drought` engine that was used to validate operational drought indicators of EDO and GDO.
 
-<!-- TODO: confirm the wording of this section with the Unit before the repository is made public -->
-
 This is a research tool. It is not the operational EDO/GDO production chain, and the official EDO/GDO products should be obtained from the observatories themselves.
 
 ## Installation
@@ -471,8 +469,6 @@ If `xnc-tools` supports work you publish, please cite it using the metadata in [
 ## Licence and disclaimer
 
 Released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2), an open-source licence compatible with GPL, LGPL, MPL and other common licences.
-
-<!-- TODO: add the copyright line agreed with the JRC (e.g. "Copyright European Union, 2024-2026") -->
 
 The software is provided "as is", without warranty of any kind. Views expressed in this repository are those of the author and do not necessarily reflect the official position of the European Commission.
 
