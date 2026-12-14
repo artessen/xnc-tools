@@ -3,7 +3,7 @@
 [![tests](https://github.com/artessen/xnc-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/artessen/xnc-tools/actions/workflows/ci.yml)
 [![License: EUPL-1.2](https://img.shields.io/badge/License-EUPL--1.2-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)
-<!-- TODO: add the Zenodo DOI badge after the first release -->
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25194800.svg)](https://doi.org/10.5281/zenodo.25194800)
 
 **Analysis-ready NetCDF for xarray, in one call.** `xnc-tools` reads one or many NetCDF files into an `xarray.Dataset` with canonical `(time, lat, lon)` names, a decoded time axis and sorted coordinates, and then optionally subsets it in space and time, aggregates it in time (including the 10-day **dekads** used in drought monitoring), re-centres the longitudes between the 0 to 360 and -180 to 180 conventions, and regrids it. `write_nc_xr` writes results back as compressed, CF-compliant NetCDF-4, and a small set of grid utilities computes exact cell areas, area-weighted spatial means and nearest-neighbour grid matching. Station values come out with `extract_points`, and an optional vector module clips grids to polygons and computes zonal statistics (a time series per country or basin) with exact partial-cell coverage. An optional plotting module turns the result into publication-ready maps, panels and animations with cartopy.
 
@@ -462,9 +462,22 @@ The tests build small synthetic NetCDF files on the fly and check renaming, sort
 
 ## Citing
 
-If `xnc-tools` supports work you publish, please cite it using the metadata in [`CITATION.cff`](CITATION.cff) (GitHub shows a "Cite this repository" button). A Zenodo DOI will be added with the first tagged release.
+If `xnc-tools` supports work you publish, please cite it with its Zenodo DOI (metadata also in [`CITATION.cff`](CITATION.cff); GitHub shows a "Cite this repository" button).
 
-<!-- TODO: add the Zenodo DOI and a BibTeX entry after the first release -->
+The concept DOI [10.5281/zenodo.25194800](https://doi.org/10.5281/zenodo.25194800) always resolves to the latest version. To cite the exact version you used, take its own DOI from the Zenodo record (version 1.0.0: [10.5281/zenodo.25194801](https://doi.org/10.5281/zenodo.25194801)).
+
+Hrast Essenfelder, A. (2026). xnc-tools: analysis-ready NetCDF reading and mapping for xarray. Zenodo. https://doi.org/10.5281/zenodo.25194800
+
+```bibtex
+@software{hrastessenfelder_xnctools,
+  author    = {Hrast Essenfelder, Arthur},
+  title     = {{xnc-tools: analysis-ready NetCDF reading and mapping for xarray}},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25194800},
+  url       = {https://doi.org/10.5281/zenodo.25194800}
+}
+```
 
 ## Licence and disclaimer
 
