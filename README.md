@@ -37,7 +37,7 @@ Gridded products from different providers rarely agree on the small things: ERA5
 
 ## Provenance
 
-`xnc-tools` was developed by Arthur Hrast Essenfelder, Scientific Project Officer at the European Commission's Joint Research Centre (JRC), Disaster Risk Management Unit, as part of the scientific work supporting the Copernicus Emergency Management Service (CEMS) European and Global Drought Observatories (EDO and GDO). It is the input layer of the `xnc-drought` engine that was used to validate operational drought indicators of EDO and GDO.
+`xnc-tools` was developed by Arthur Hrast Essenfelder, Scientific Project Officer at the European Commission's Joint Research Centre (JRC), Disaster Risk Management Unit, as part of the scientific work supporting the Copernicus Emergency Management Service (CEMS) European and Global Drought Observatories (EDO and GDO). It is the input layer of the [`xnc-drought`](https://github.com/artessen/xnc-drought) engine that was used to validate operational drought indicators of EDO and GDO.
 
 This is a research tool. It is not the operational EDO/GDO production chain, and the official EDO/GDO products should be obtained from the observatories themselves.
 
