@@ -7,8 +7,11 @@ authors:
     given-names: "Arthur"
     affiliation: "European Commission, Joint Research Centre (JRC)"
     email: "arthur.hrast-essenfelder@ec.europa.eu"
-version: "0.1.0"
+    orcid: "https://orcid.org/0000-0001-9396-6928"
+version: "1.0.0"
+date-released: "2026-12-14"
 license: EUPL-1.2
+abstract: "xnc-tools reads one or many NetCDF files into analysis-ready xarray objects with canonical (time, lat, lon) names, a decoded time axis and sorted coordinates, and optionally subsets them in space and time, aggregates them in time (including the 10-day dekads used in drought monitoring), re-centres longitudes between the 0 to 360 and -180 to 180 conventions, and regrids them. It writes compressed, CF-compliant NetCDF-4, computes exact cell areas, area-weighted means and nearest-neighbour grid matching, extracts station values, clips grids to polygons with zonal statistics at exact partial-cell coverage, and draws maps, panels and animations with cartopy. It is the data layer of xnc-drought."
 repository-code: "https://github.com/artessen/xnc-tools"
 keywords:
   - netcdf
