@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xnc-tools"
-version = "0.1.0"
+version = "1.0.0"
 description = "Read, harmonise, subset, aggregate, re-centre, regrid and write NetCDF data as analysis-ready xarray objects, with grid utilities and cartopy maps."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -17,7 +17,7 @@ maintainers = [
 ]
 keywords = ["netcdf", "xarray", "dask", "climate", "drought", "dekad", "geospatial", "cartopy", "zonal statistics"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: European Union Public Licence 1.2 (EUPL 1.2)",
     "Programming Language :: Python :: 3",
