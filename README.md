@@ -27,6 +27,7 @@ It is the data layer of [`xnc-drought`](https://github.com/artessen/xnc-drought)
 - [Testing](#testing)
 - [Citing](#citing)
 - [Licence and disclaimer](#licence-and-disclaimer)
+- [Acknowledgements](#acknowledgements)
 - [Contact](#contact)
 
 ## Why xnc-tools
@@ -484,6 +485,10 @@ Hrast Essenfelder, A. (2026). xnc-tools: analysis-ready NetCDF reading and mappi
 Released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2), an open-source licence compatible with GPL, LGPL, MPL and other common licences.
 
 The software is provided "as is", without warranty of any kind. Views expressed in this repository are those of the author and do not necessarily reflect the official position of the European Commission.
+
+## Acknowledgements
+
+The development of `xnc-tools` was assisted by Claude (Anthropic), see [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md).
 
 ## Contact
 
