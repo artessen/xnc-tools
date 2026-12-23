@@ -272,3 +272,45 @@ def test_reference_frame_layout(tmp_path):
     from PIL import Image
     with Image.open(out) as im_:
         assert im_.size == (1080, 1350)
+
+
+def _timeline_events():
+    return [{"date": "2026-01-15", "label": "first"}, {"date": "2026-04-15", "label": "b"},
+            {"date": "2026-04-20", "label": "c", "highlight": True}, {"date": "2026-04-22", "label": "d"},
+            {"date": "2026-12-28", "label": "late", "date_label": "Dec"}]
+
+
+def test_timeline_panel_fixed_positions_and_reveal():
+    import matplotlib.pyplot as plt
+    from xnc_tools.plots import map_canvas, timeline_panel
+    fig, _ = map_canvas(maps={})
+    ta = timeline_panel(fig, [0.47, 0.1, 0.52, 0.29], _timeline_events(), title="Reported impacts")
+    labels = [t for t in ta.texts if "   " in t.get_text()]
+    ys = [t.get_position()[1] for t in labels]
+    assert len(labels) == 5 and all(np.diff(ys) >= 17.5 - 1e-9) and ys[-1] <= 364
+    assert labels[2].get_weight() == "bold" and labels[0].get_weight() == "normal"
+    assert labels[0].get_text() == "15 Jan   first" and labels[-1].get_text().startswith("Dec   ")
+    month_names = [t.get_text() for t in ta.texts if t.get_text() in ("Jan", "Jun", "Dec")]
+    assert month_names == ["Jan", "Jun", "Dec"]
+    # Revealed up to 21 April: the same events keep the same label positions
+    fig2, _ = map_canvas(maps={})
+    ta2 = timeline_panel(fig2, [0.47, 0.1, 0.52, 0.29], _timeline_events(), now="2026-04-21")
+    labels2 = [t for t in ta2.texts if "   " in t.get_text()]
+    assert [t.get_text() for t in labels2] == [t.get_text() for t in labels[:3]]
+    np.testing.assert_allclose([t.get_position()[1] for t in labels2], ys[:3])
+    bar = [ln for ln in ta2.lines if ln.get_linewidth() == 2.5]
+    assert len(bar) == 1 and bar[0].get_ydata()[1] == (pd.Timestamp("2026-04-21") - pd.Timestamp("2026-01-01")).days
+    plt.close(fig), plt.close(fig2)
+
+
+def test_timeline_panel_errors():
+    import matplotlib.pyplot as plt
+    from xnc_tools.plots import timeline_panel
+    fig = plt.figure()
+    with pytest.raises(ValueError):
+        timeline_panel(fig, [0.1, 0.1, 0.8, 0.8], [])
+    with pytest.raises(ValueError):
+        timeline_panel(fig, [0.1, 0.1, 0.8, 0.8], _timeline_events(), start="2026-12-31", end="2026-01-01")
+    ta = timeline_panel(fig, [0.1, 0.1, 0.8, 0.8], [], start="2026-01-01", end="2026-06-30")
+    assert not [t for t in ta.texts if "   " in t.get_text()]
+    plt.close(fig)

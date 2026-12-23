@@ -1771,3 +1771,102 @@ def assemble_video(
         dur = len(frames) / fps + (hold_last or 0)
         print(f"  ... wrote {out_file}: {len(frames)} frames at {fps} fps + {hold_last or 0} s hold = {dur:.1f} s, {w} x {h}")
     return out_file
+
+def _stack_labels(ys, gap, y_max):
+    """Label positions at least `gap` apart, in event order, pushed back up if the stack runs past y_max."""
+    out = []
+    for y in ys:
+        out.append(max(y, out[-1] + gap) if out else y)
+    if out and out[-1] > y_max:
+        over = out[-1] - y_max
+        out = [y - over for y in out]
+        for i in range(len(out) - 2, -1, -1):
+            out[i] = min(out[i], out[i + 1] - gap)
+    return out
+
+# Function to draw a vertical timeline of dated events, revealed up to a given date
+def timeline_panel(
+    fig,
+    rect: Sequence[float],
+    events: Sequence[Dict[str, Any]],
+    now=None,
+    *,
+    start=None,
+    end=None,
+    title: Optional[str]=None,
+    title_y: Optional[float]=None,
+    gap_days: float=17.5,
+    x0: float=0.08,
+    fontsize: float=10,
+    title_size: Optional[float]=None,
+    style=None,
+):
+    """
+    Draws a vertical time axis (earliest date at the top) listing dated events, e.g. the
+    reported impacts of a drought year next to an animated map. Label positions are computed
+    once over all events and pushed apart where events are close in time, so they stay fixed
+    from frame to frame; with `now`, only events up to `now` are drawn and a progress bar runs
+    down the axis to `now`. All texts are the caller's.
+    :param fig: matplotlib Figure (e.g. from map_canvas)
+    :param rect: [left, bottom, width, height] of the panel in figure fractions
+    :param events: sequence of dicts with 'date' (datetime-like, where the dot sits on the axis)
+                   and 'label' (text), and optionally 'date_label' (default e.g. '31 Aug') and
+                   'highlight' (bool: accent colour and bold, e.g. while its map call-out shows)
+    :param now: optional datetime-like; events dated after it are hidden and the progress bar
+                ends there (pass the end of the current time step). None: all events, no bar
+    :param start: optional first date of the axis (default 1 January of the earliest event's year)
+    :param end: optional last date of the axis (default 31 December of the latest event's year)
+    :param title: optional panel title, written above the panel
+    :param title_y: optional figure-fraction height of the title's top (default: 0.025 above the panel)
+    :param gap_days: float, minimum spacing of the labels in days of the axis (default 17.5, about
+                     17 px on a 1080 x 1350 canvas with a 0.29-high panel spanning one year)
+    :param x0: float, horizontal position of the axis inside the panel, 0 to 1 (default 0.08)
+    :param fontsize: float, size of the labels and month names (default 10)
+    :param title_size: optional float, title size (default: the style's 'subtitle_size')
+    :param style: style name or dict (see get_style); default: the figure's style or 'light'
+    :return: returns the matplotlib Axes of the panel (axis lines hidden)
+    """
+    st = _fig_style(fig, style)
+    if not events and (start is None or end is None):
+        raise ValueError("timeline_panel: give events, or start and end for an empty axis.")
+    ev = sorted(events, key=lambda e: pd.Timestamp(e['date']))
+    d0 = pd.Timestamp(start) if start is not None else pd.Timestamp(pd.Timestamp(ev[0]['date']).year, 1, 1)
+    d1 = pd.Timestamp(end) if end is not None else pd.Timestamp(pd.Timestamp(ev[-1]['date']).year, 12, 31)
+    if d1 <= d0:
+        raise ValueError(f"timeline_panel: end ({d1:%Y-%m-%d}) must be after start ({d0:%Y-%m-%d}).")
+    day = lambda d: (pd.Timestamp(d) - d0).days
+    if title:
+        ty = title_y if title_y is not None else rect[1] + rect[3] + 0.025
+        fig.text(rect[0], ty, title, color=st['muted'], fontsize=title_size or st['subtitle_size'], va='top')
+    ta = fig.add_axes(list(rect))
+    ta.set_facecolor(st['bg'])
+    ta.axis('off')
+    ta.set_xlim(0, 1)
+    ta.set_ylim(day(d1) + 4, -4)
+    ta.plot([x0, x0], [0, day(d1)], color=st['outline'], lw=2)
+    if now is not None:
+        ta.plot([x0, x0], [0, min(max(day(now), 0), day(d1))], color=st['accent'], lw=2.5)
+    # Month ticks and names
+    m = pd.Timestamp(d0.year, d0.month, 1)
+    while m <= d1:
+        mid = m + pd.Timedelta(days=14)
+        if d0 <= mid <= d1:
+            ta.text(x0 - 0.03, day(mid), m.strftime('%b'), color=st['muted'], fontsize=fontsize, ha='right', va='center')
+        if m >= d0:
+            ta.plot([x0 - 0.012, x0 + 0.012], [day(m)] * 2, color=st['outline'], lw=1)
+        m = m + pd.offsets.MonthBegin(1)
+    # Events: fixed label positions for all frames
+    ys = _stack_labels([day(e['date']) for e in ev], gap_days, day(d1))
+    for e, yl in zip(ev, ys):
+        de = pd.Timestamp(e['date'])
+        if now is not None and de > pd.Timestamp(now):
+            continue
+        on = bool(e.get('highlight', False))
+        y = day(de)
+        c = st['accent'] if on else st['fg']
+        ta.plot([x0], [y], 'o', color=c, ms=5, zorder=3)
+        ta.plot([x0, x0 + 0.05, x0 + 0.08], [y, yl, yl], color=st['accent'] if on else st['coast'], lw=0.8)
+        date_label = e.get('date_label') or f"{de.day} {de:%b}"
+        ta.text(x0 + 0.1, yl, f"{date_label}   {e['label']}", color=c, fontsize=fontsize, va='center',
+                weight='bold' if on else 'normal')
+    return ta

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0 (2026-12-23)
+
+- New `timeline_panel(fig, rect, events, now)`: a vertical time axis of dated events, revealed up to `now` with a progress bar on the axis, label positions computed once and pushed apart where events are close so that they stay fixed between frames, and highlighted events in the accent colour. Checked by rebuilding frames of the 2026 drought video (final frame and three dekads) from its recipe: identical to the reference renders except for box corners and one call-out that `keep_out` now moves off the date label.
+- The example notebook and the README frame show the timeline.
+
 ## 1.1.0 (2026-12-23)
 
 Plotting, to compose multi-map figures and videos such as the 2026 drought animation:

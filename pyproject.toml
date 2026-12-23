@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xnc-tools"
-version = "1.1.0"
+version = "1.2.0"
 description = "Read, harmonise, subset, aggregate, re-centre, regrid and write NetCDF data as analysis-ready xarray objects, with grid utilities and cartopy maps."
 readme = "README.md"
 license = { file = "LICENSE" }

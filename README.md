@@ -436,9 +436,9 @@ Optional arguments set the projection, a `[west, east, south, north]` map window
 
 ### Composed figures and videos
 
-<p align="center"><img src="docs/example_frame.png" width="540" alt="Dekadal SPEI-3 for 11-20 August 2026 on an Equal Earth map with classified colours, call-outs and a class colour bar, above a smaller map of 2 m air temperature"></p>
+<p align="center"><img src="docs/example_frame.png" width="540" alt="Dekadal SPEI-3 for 1-10 August 2026 on an Equal Earth map with classified colours, call-outs and a class colour bar, above a smaller map of 2 m air temperature and a timeline of reported impacts"></p>
 
-*One frame of a 2026 drought animation, drawn entirely with the functions below: SPEI-3 computed with [`xnc-drought`](https://github.com/artessen/xnc-drought) from ERA5 in 7 classes, region call-outs, a class colour bar, and an inset of the 10-day mean 2 m temperature, on a fixed 1080 x 1350 px canvas. Contains modified Copernicus Climate Change Service information 2026 (ERA5, CC-BY 4.0); the call-out texts summarise the sources they name.*
+*One frame of a 2026 drought animation, drawn entirely with the functions below: SPEI-3 computed with [`xnc-drought`](https://github.com/artessen/xnc-drought) from ERA5 in 7 classes, region call-outs, a class colour bar, a map of the 10-day mean 2 m temperature, and a timeline of reported impacts revealed as the year advances, on a fixed 1080 x 1350 px canvas. Contains modified Copernicus Climate Change Service information 2026 (ERA5, CC-BY 4.0); the call-out texts summarise the sources they name.*
 
 Figures that hold more than one map, a classified colour bar, call-outs and fixed text, and animations whose layout must not move between frames, are built from smaller pieces. `map_canvas` places map axes at fixed figure-fraction rectangles (no `constrained_layout`, so every frame is pixel-identical outside the data) in a `'dark'` or `'light'` style, `map_layer` draws a field into any axes, and the helpers add the rest:
 
@@ -467,6 +467,7 @@ fig.savefig("frame.png", dpi=100)
 | `draw_boxes(ax, boxes)` | `[lon1, lon2, lat1, lat2]` region outlines that follow parallels and meridians (also used by `plot_regions_on_map`) |
 | `callout(ax, lon, lat, text, offset_pt)` | Text box with a leader line, moved back inside the figure and out of `keep_out` rectangles; `compact=True` for one-line labels |
 | `land_mask`, `box_mask`, `combine_masks`, `recentre_lon` | Generic masks (True = keep) and longitude re-centring |
+| `timeline_panel(fig, rect, events, now)` | Vertical time axis of dated events (e.g. reported impacts), revealed up to `now` with a progress bar, label positions fixed from frame to frame |
 | `step_label(ts, periodicity)` | `'11-20 August 2026'` for dekads, `'August 2026'` monthly, `'11 August 2026'` daily |
 | `composite_by_region(da, t, regions, condition, base)` | Spatial mosaic of time slices: each region keeps the values of its own date once reached |
 | `render_frames(frame_fn, steps, out_dir, ncores)` | Renders frames in parallel with joblib (call under `if __name__ == "__main__":`) |
