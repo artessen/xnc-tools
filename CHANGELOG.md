@@ -9,6 +9,7 @@ Plotting, to compose multi-map figures and videos such as the 2026 drought anima
 - `extent='global'` and the extent applied after the data are drawn: `pcolormesh` autoscales the view to the data, which cropped a global Equal Earth frame to the data's latitudes when the extent was set first. (The crop could not be reproduced with the previous `imshow`-only `plot1xr`.)
 - New `class_cmap`, `class_colorbar` and the display preset `STANDARDISED_INDEX_CLASSES`; `map_canvas`, `add_header`, `add_footer`, `get_style`, `style_map_axes`, `style_colorbar` with `'dark'` and `'light'` styles; `draw_boxes` (now used by `plot_regions_on_map`); `callout` with automatic placement inside the figure and outside keep-out rectangles; `land_mask`, `box_mask`, `combine_masks`, `recentre_lon`; `step_label` for dekads, months and days; `composite_by_region` for spatial mosaics of time slices; `render_frames` (parallel, joblib) and `assemble_video` (H.264 through the system `ffmpeg`).
 - `joblib` added to the `plots` extra (used by `render_frames`).
+- Example notebook `examples/01_composed_maps_and_video.ipynb` (synthetic data) and an example frame in the README.
 - Checked by rebuilding five frames of the 2026 drought animation with these functions: identical to the reference renders within anti-aliasing (at most 9 of 255 levels on 0.01 % of pixels).
 
 ## 1.0.0 (2026-12-14)

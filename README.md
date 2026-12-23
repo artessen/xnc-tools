@@ -436,6 +436,10 @@ Optional arguments set the projection, a `[west, east, south, north]` map window
 
 ### Composed figures and videos
 
+<p align="center"><img src="docs/example_frame.png" width="540" alt="Dekadal SPEI-3 for 11-20 August 2026 on an Equal Earth map with classified colours, call-outs and a class colour bar, above a smaller map of 2 m air temperature"></p>
+
+*One frame of a 2026 drought animation, drawn entirely with the functions below: SPEI-3 computed with [`xnc-drought`](https://github.com/artessen/xnc-drought) from ERA5 in 7 classes, region call-outs, a class colour bar, and an inset of the 10-day mean 2 m temperature, on a fixed 1080 x 1350 px canvas. Contains modified Copernicus Climate Change Service information 2026 (ERA5, CC-BY 4.0); the call-out texts summarise the sources they name.*
+
 Figures that hold more than one map, a classified colour bar, call-outs and fixed text, and animations whose layout must not move between frames, are built from smaller pieces. `map_canvas` places map axes at fixed figure-fraction rectangles (no `constrained_layout`, so every frame is pixel-identical outside the data) in a `'dark'` or `'light'` style, `map_layer` draws a field into any axes, and the helpers add the rest:
 
 ```python
@@ -467,6 +471,8 @@ fig.savefig("frame.png", dpi=100)
 | `composite_by_region(da, t, regions, condition, base)` | Spatial mosaic of time slices: each region keeps the values of its own date once reached |
 | `render_frames(frame_fn, steps, out_dir, ncores)` | Renders frames in parallel with joblib (call under `if __name__ == "__main__":`) |
 | `assemble_video(frames, out_file, fps, hold_last)` | H.264 MP4 through the system `ffmpeg`, with the final frame held for `hold_last` seconds |
+
+The notebook [`examples/01_composed_maps_and_video.ipynb`](examples/01_composed_maps_and_video.ipynb) walks through all of these on synthetic data, from a single classified map to a mosaic frame and an MP4 video.
 
 `map_layer` with `method="pcolormesh"` autoscales the view to the data, so a field covering 60°S to 80°N would show a cropped globe on its own: `map_canvas` axes are set global before drawing and keep it, and in other axes call `ax.set_global()` after drawing (`plot1xr(..., extent="global")` does this). Domain choices (which regions, dates and texts, and masks such as hyper-arid land or ice sheets) belong in the calling script.
 
@@ -523,6 +529,8 @@ Hrast Essenfelder, A. (2026). xnc-tools: analysis-ready NetCDF reading and mappi
 ## Licence and disclaimer
 
 Released under the [European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2), an open-source licence compatible with GPL, LGPL, MPL and other common licences.
+
+The example figure `docs/example_frame.png` contains modified Copernicus Climate Change Service information 2026 (ERA5, Hersbach et al., 2023, https://doi.org/10.24381/cds.adbb2d47, licensed under CC-BY 4.0). Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.
 
 The software is provided "as is", without warranty of any kind. Views expressed in this repository are those of the author and do not necessarily reflect the official position of the European Commission.
 
