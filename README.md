@@ -361,7 +361,7 @@ The `xnc_tools.plots` module needs the `plots` extra and is imported explicitly:
 from xnc_tools.plots import plot1xr, plotPanel, plot_regions_on_map, custom_cmap, alpha_cmap
 ```
 
-All map functions take an `xarray.DataArray` on a regular latitude/longitude grid with -180 to 180 longitudes (re-centre with `read_nc_xr(..., centred="atlantic")` first). They return the `matplotlib` figure and never call `plt.show()`.
+All map functions take an `xarray.DataArray` on a latitude/longitude grid with -180 to 180 longitudes (re-centre with `read_nc_xr(..., centred="atlantic")` first, or pass `recentre=True`). They return the `matplotlib` figure and never call `plt.show()`. `plot1xr` and `plotPanel` draw through `map_layer`, which also composes several maps, colour bars and text on one canvas (see [Composed figures and videos](#composed-figures-and-videos)).
 
 ### `plot1xr`: one map, an animation, or a composite
 
@@ -394,7 +394,11 @@ The main options are listed below. The docstring has the complete list.
 | `plotstep` | Time index for a static map, or a list of time values for `composite_steps` |
 | `vmin`, `vmax`, `cmap` | Colour scale. Explicit bounds add arrow ends to the colour bar |
 | `cmap_discrete`, `cmap_discrete_classes` | Classed colour scale, e.g. for severity classes |
-| `proj`, `extent` | Any cartopy projection and a `[west, east, south, north]` window |
+| `proj`, `extent` | Any cartopy projection, and a `[west, east, south, north]` window or `'global'` for the whole globe, applied after the data are drawn |
+| `method` | `'imshow'` (default) or `'pcolormesh'`: exact cells on any projection and on irregular grids, the better choice for global Equal Earth maps |
+| `recentre`, `clip`, `mask` | Convert 0-360 longitudes, fold values such as the +-inf of standardised indices into the ends of the scale, hide cells (True = keep) |
+| `levels`, `colors` | Classified map with classes of unequal width, one colour per class; +-inf fill the end classes |
+| `ax` | Draw one static map into an existing cartopy axes |
 | `draw_coastlines`, `draw_country_borders`, `draw_gridlines`, `draw_background_map` | Map furniture |
 | `scatter_points` | Dict with `x`, `y` and `name` sequences to mark and label stations or cities |
 | `animated`, `animation_frames`, `animation_interval`, `animation_writer` | GIF or video output |
@@ -430,6 +434,42 @@ fig = plot_regions_on_map(regions, proj=ccrs.EqualEarth(), save=True, file_name=
 
 Optional arguments set the projection, a `[west, east, south, north]` map window, the colours and widths of land, borders, boxes and labels, gridlines, the figure size and the output file.
 
+### Composed figures and videos
+
+Figures that hold more than one map, a classified colour bar, call-outs and fixed text, and animations whose layout must not move between frames, are built from smaller pieces. `map_canvas` places map axes at fixed figure-fraction rectangles (no `constrained_layout`, so every frame is pixel-identical outside the data) in a `'dark'` or `'light'` style, `map_layer` draws a field into any axes, and the helpers add the rest:
+
+```python
+import cartopy.crs as ccrs
+from xnc_tools.plots import (map_canvas, map_layer, class_colorbar, add_header, add_footer, callout,
+                             draw_boxes, step_label, STANDARDISED_INDEX_CLASSES as C)
+
+fig, ax = map_canvas(size_px=(1080, 1350), style="dark",
+                     maps={"main": ([0.01, 0.47, 0.98, 0.39], ccrs.EqualEarth())})
+add_header(fig, "Drought across the globe, 2026", "3-month SPEI", step_label(ts, "dekadal"))
+m = map_layer(ax["main"], spei.sel(time=ts), levels=C["levels"], colors=C["colors"], mask=land)
+draw_boxes(ax["main"], [[41, 51, -2, 12]], edgecolor="#f2f2f2", linewidth=0.6, linestyle="--")
+callout(ax["main"], 46, 5, "Failed rains", (70, -20), title="SOMALIA  ·  January", source="Source, 2026")
+class_colorbar(fig, m, [0.12, 0.455, 0.76, 0.013], C["labels"], end_colors=C["end_colors"])
+add_footer(fig, ["Data: ERA5", "Computed with xnc-tools"])
+fig.savefig("frame.png", dpi=100)
+```
+
+| Function | Purpose |
+|---|---|
+| `map_layer(ax, da, method, levels, colors, vmin, vmax, mask, clip, recentre)` | Draws one field into an existing cartopy axes and returns the artist |
+| `class_cmap(levels, colors)`, `class_colorbar(fig, mappable, rect, labels)` | Classified colour map with classes of any width, and its colour bar with one label per class and end captions |
+| `STANDARDISED_INDEX_CLASSES` | Display classes for SPI/SPEI-type indices (7 classes, boundaries -3, -2, -1.5, -1, 1, 1.5, 2, 3); a display convention, not the class definition of any EDO/GDO product |
+| `map_canvas`, `add_header`, `add_footer`, `get_style`, `style_map_axes`, `style_colorbar` | Fixed-layout canvas, title block, footer, and the `'dark'`/`'light'` styles (a dict overrides any key) |
+| `draw_boxes(ax, boxes)` | `[lon1, lon2, lat1, lat2]` region outlines that follow parallels and meridians (also used by `plot_regions_on_map`) |
+| `callout(ax, lon, lat, text, offset_pt)` | Text box with a leader line, moved back inside the figure and out of `keep_out` rectangles; `compact=True` for one-line labels |
+| `land_mask`, `box_mask`, `combine_masks`, `recentre_lon` | Generic masks (True = keep) and longitude re-centring |
+| `step_label(ts, periodicity)` | `'11-20 August 2026'` for dekads, `'August 2026'` monthly, `'11 August 2026'` daily |
+| `composite_by_region(da, t, regions, condition, base)` | Spatial mosaic of time slices: each region keeps the values of its own date once reached |
+| `render_frames(frame_fn, steps, out_dir, ncores)` | Renders frames in parallel with joblib (call under `if __name__ == "__main__":`) |
+| `assemble_video(frames, out_file, fps, hold_last)` | H.264 MP4 through the system `ffmpeg`, with the final frame held for `hold_last` seconds |
+
+`map_layer` with `method="pcolormesh"` autoscales the view to the data, so a field covering 60°S to 80°N would show a cropped globe on its own: `map_canvas` axes are set global before drawing and keep it, and in other axes call `ax.set_global()` after drawing (`plot1xr(..., extent="global")` does this). Domain choices (which regions, dates and texts, and masks such as hyper-arid land or ice sheets) belong in the calling script.
+
 ### Colour maps with transparency
 
 `custom_cmap(cmap, alpha_start, alpha_end, alpha_ratio)` builds a colour map whose lowest fraction fades to transparent, which lets low values reveal the background map in overlays. `alpha_cmap(cmap, alpha)` applies one uniform transparency.
@@ -448,7 +488,7 @@ Coastlines and borders come from Natural Earth through cartopy, which downloads 
 ## Known limitations
 
 - Regridding is interpolation, not conservative remapping (see [Regridding](#regridding)).
-- Only regular latitude/longitude grids are supported. Curvilinear and projected grids (for example rotated poles or Lambert grids) are not re-projected.
+- Only regular latitude/longitude grids are supported by `read_nc_xr` and the grid tools (maps of irregular latitude/longitude grids work with `method="pcolormesh"`). Curvilinear and projected grids (for example rotated poles or Lambert grids) are not re-projected.
 - Global attributes are kept, but variable attributes may be dropped by aggregation or interpolation, depending on the `xarray` version.
 - The plotting functions assume regular -180 to 180 grids in geographic coordinates.
 

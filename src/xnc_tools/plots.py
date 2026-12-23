@@ -1,9 +1,16 @@
 # Importing the required dependencies
 import warnings
 from typing import Optional, Sequence, Dict, Any
+import os
+import shutil
+import subprocess
+import tempfile
+import textwrap
 import numpy as np
+import pandas as pd
+import xarray as xr
 import matplotlib.pyplot as plt
-import matplotlib.colors as colors
+import matplotlib.colors as mcolors
 import matplotlib.patches as mpatches
 import matplotlib.patheffects as pe
 from matplotlib.animation import FuncAnimation
@@ -89,7 +96,7 @@ def custom_cmap(
     :return: returns a matplotlib.colors.ListedColormap instance
     """
     # Building the base colormap from the seaborn palette
-    mycmap = colors.ListedColormap(sns.color_palette(cmap, n).as_hex())(np.arange(n))
+    mycmap = mcolors.ListedColormap(sns.color_palette(cmap, n).as_hex())(np.arange(n))
     # Applying the transparency ramp on the low end if requested
     if alpha_start is not None:
         alpha_bound = int(np.round(mycmap.shape[0] * alpha_ratio, 0))
@@ -97,7 +104,7 @@ def custom_cmap(
             alpha_bound = mycmap.shape[0]
         mycmap[:alpha_bound, 3] = np.linspace(alpha_start, alpha_end, len(mycmap[:alpha_bound, 3]))
     # Returning the result as a ListedColormap
-    mycmap = colors.ListedColormap(mycmap, N=mycmap.shape[0])
+    mycmap = mcolors.ListedColormap(mycmap, N=mycmap.shape[0])
     return mycmap
 
 # Function to build a colormap with a uniform alpha across all colour levels
@@ -117,6 +124,288 @@ def alpha_cmap(
     """
     mycmap = custom_cmap(cmap, n=n, alpha_start=alpha, alpha_end=alpha, alpha_ratio=1)
     return mycmap
+
+# Display styles shared by map_canvas, add_header, add_footer, callout and the colour-bar helpers.
+# 'light' is the look of plot1xr; 'dark' is the look of the 2026 drought animation.
+STYLES = {
+    'light': {
+        'bg': 'white', 'fg': 'black', 'muted': 'dimgray',
+        'coast': 'black', 'coast_lw': 0.6, 'outline': 'black', 'land': '#d9d9d9',
+        'callout_face': 'white', 'accent': '#d7301f',
+        'title_size': 30, 'subtitle_size': 15, 'time_size': 22, 'footer_size': 11,
+        'callout_size': 10.5, 'colorbar_size': 11,
+    },
+    'dark': {
+        'bg': '#101418', 'fg': '#f2f2f2', 'muted': '#9aa3ab',
+        'coast': '#6b747c', 'coast_lw': 0.3, 'outline': '#3a4148', 'land': '#262c32',
+        'callout_face': '#1b2127', 'accent': '#fc8d59',
+        'title_size': 30, 'subtitle_size': 15, 'time_size': 22, 'footer_size': 11,
+        'callout_size': 10.5, 'colorbar_size': 11,
+    },
+}
+
+# Display classes for standardised indices (SPI, SPEI and similar), as used in the 2026 drought
+# animation. This is a display convention with unequal class widths, NOT the EDO/GDO class
+# definition of any product: check the product's own classes before using it to report one.
+STANDARDISED_INDEX_CLASSES = {
+    'levels': [-3, -2, -1.5, -1, 1, 1.5, 2, 3],
+    'colors': ['#7f0000', '#d7301f', '#fc8d59', '#3a4148', '#74add1', '#4575b4', '#253494'],
+    'labels': ['extreme', 'severe', 'moderate', 'near normal', 'moderate', 'severe', 'extreme'],
+    'end_labels': ('drier', 'wetter'),
+    'end_colors': ('#fc8d59', '#74add1'),
+}
+
+def get_style(style=None):
+    """
+    Resolves a display style to a dictionary of colours and font sizes.
+    :param style: None or 'light' (default look), 'dark', or a dict overriding any key of a
+                  base style; the dict may name its base with the key 'base' (default 'light')
+    :return: returns a new dict with every key of the base style
+    """
+    if style is None:
+        return dict(STYLES['light'])
+    if isinstance(style, str):
+        if style not in STYLES:
+            raise ValueError(f"get_style: unknown style '{style}'; use one of {sorted(STYLES)} or a dict.")
+        return dict(STYLES[style])
+    if isinstance(style, dict):
+        base = style.get('base', 'light')
+        out = get_style(base)
+        out.update({k: v for k, v in style.items() if k != 'base'})
+        return out
+    raise TypeError("get_style: style must be None, a style name or a dict.")
+
+def _fig_style(fig, style):
+    """Returns the style given, or the one stored on the figure by map_canvas, or 'light'."""
+    if style is None:
+        style = getattr(fig, '_xnc_style', None)
+    return get_style(style)
+
+def _latlon_names(da):
+    """
+    Finds the latitude and longitude coordinate names of a DataArray among 'lat'/'latitude'
+    and 'lon'/'longitude'.
+    :param da: xarray.DataArray
+    :return: tuple (lat_name, lon_name)
+    """
+    lat = next((n for n in ('lat', 'latitude') if n in da.coords), None)
+    lon = next((n for n in ('lon', 'longitude') if n in da.coords), None)
+    if lat is None or lon is None:
+        raise ValueError(
+            f"Could not find lat/lon coordinates (lat or latitude, lon or longitude); "
+            f"available coordinates: {list(da.coords)}."
+        )
+    return lat, lon
+
+def recentre_lon(da):
+    """
+    Converts longitudes to -180..180 and sorts longitude and latitude ascending, so that data
+    on a 0-360 grid plot without a seam at the antimeridian. Accepts lat/latitude and
+    lon/longitude names and keeps the coordinate attributes.
+    :param da: xarray.DataArray (or Dataset) with latitude and longitude coordinates
+    :return: returns the re-centred object
+    """
+    lat, lon = _latlon_names(da)
+    attrs = dict(da[lon].attrs)
+    out = da.assign_coords({lon: ((da[lon] + 180) % 360) - 180}).sortby(lon).sortby(lat)
+    out[lon].attrs = attrs
+    return out
+
+def _finite_range(da):
+    """
+    Minimum and maximum of the finite values of a DataArray (+-inf and NaN ignored), computed
+    lazily for dask-backed arrays. Returns (0, 1) when there is no finite value.
+    """
+    fin = da.where(np.isfinite(da))
+    lo, hi = fin.min(skipna=True), fin.max(skipna=True)
+    lo = float(lo.compute()) if hasattr(lo.data, 'compute') else float(lo)
+    hi = float(hi.compute()) if hasattr(hi.data, 'compute') else float(hi)
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return 0.0, 1.0
+    return lo, hi
+
+def class_cmap(levels, colors_list):
+    """
+    Builds a classified colour map with one colour per class and classes of any width, e.g.
+    the standardised-index classes of STANDARDISED_INDEX_CLASSES.
+    :param levels: increasing sequence of class boundaries (n + 1 values for n classes)
+    :param colors_list: sequence of n colours, one per class
+    :return: returns a tuple (matplotlib.colors.ListedColormap, matplotlib.colors.BoundaryNorm)
+    """
+    levels = list(levels)
+    colors_list = list(colors_list)
+    if len(colors_list) != len(levels) - 1:
+        raise ValueError(
+            f"class_cmap: len(colors) must equal len(levels) - 1 (one colour per class); "
+            f"got {len(colors_list)} colours for {len(levels)} levels."
+        )
+    if np.any(np.diff(levels) <= 0):
+        raise ValueError(f"class_cmap: levels must be strictly increasing; got {levels}.")
+    cmap = mcolors.ListedColormap(colors_list)
+    norm = mcolors.BoundaryNorm(levels, cmap.N)
+    return cmap, norm
+
+def land_mask(lsm, threshold: float=0.5):
+    """
+    Boolean land mask (True = keep) from a land-sea mask or land fraction.
+    :param lsm: xarray.DataArray of land fraction in [0, 1]; singleton dims (e.g. time) are dropped
+    :param threshold: float representing the minimum land fraction counted as land (default 0.5)
+    :return: returns a boolean xarray.DataArray
+    """
+    return lsm.squeeze(drop=True) >= threshold
+
+def box_mask(da, box):
+    """
+    Boolean mask (True = inside) of a [lon1, lon2, lat1, lat2] box on the grid of da, with the
+    box in the same longitude convention as da.
+    :param da: xarray.DataArray with latitude and longitude coordinates
+    :param box: [lon1, lon2, lat1, lat2] in degrees, or [[lon1, lon2, lat1, lat2], ...] as in
+                the tracking workflows (extra elements ignored)
+    :return: returns a boolean xarray.DataArray on (lat, lon)
+    """
+    lon1, lon2, lat1, lat2 = _normalise_box(box, 'box_mask')
+    lat, lon = _latlon_names(da)
+    return ((da[lon] >= lon1) & (da[lon] <= lon2)) & ((da[lat] >= lat1) & (da[lat] <= lat2))
+
+def combine_masks(*masks, how: str='and'):
+    """
+    Combines boolean masks cell by cell.
+    :param masks: boolean xarray.DataArrays or arrays of the same grid
+    :param how: string, 'and' (all must be True, default) or 'or' (any True)
+    :return: returns the combined boolean mask
+    """
+    if not masks:
+        raise ValueError("combine_masks: give at least one mask.")
+    if how not in ('and', 'or'):
+        raise ValueError("combine_masks: how must be 'and' or 'or'.")
+    out = masks[0]
+    for m in masks[1:]:
+        out = (out & m) if how == 'and' else (out | m)
+    return out
+
+def _normalise_box(value, caller):
+    """Returns (lon1, lon2, lat1, lat2) from a plain bbox or the tracking-workflow [bbox, ...] format."""
+    bbox = value[0] if len(value) > 0 and hasattr(value[0], '__len__') else value
+    if len(bbox) != 4:
+        raise ValueError(f"{caller}: a bbox must be [lon1, lon2, lat1, lat2]; got {bbox}.")
+    lon1, lon2, lat1, lat2 = (float(x) for x in bbox)
+    if lon1 >= lon2 or lat1 >= lat2:
+        raise ValueError(f"{caller}: a bbox must satisfy lon1<lon2 and lat1<lat2; got {bbox}.")
+    return lon1, lon2, lat1, lat2
+
+def _apply_extent(ax, extent):
+    """Applies extent=None (keep), 'global' (ax.set_global) or [west, east, south, north]."""
+    if extent is None:
+        return
+    if isinstance(extent, str):
+        if extent != 'global':
+            raise ValueError(f"extent must be None, 'global' or [west, east, south, north]; got '{extent}'.")
+        ax.set_global()
+    else:
+        ax.set_extent(extent, crs=ccrs.PlateCarree())
+
+# Function to draw one gridded field into an existing cartopy axes
+def map_layer(
+    ax,
+    da,
+    *,
+    method: str='pcolormesh',
+    cmap=None,
+    levels: Optional[Sequence[float]]=None,
+    colors: Optional[Sequence[Any]]=None,
+    vmin: Optional[float]=None,
+    vmax: Optional[float]=None,
+    mask=None,
+    clip: Optional[Sequence[float]]=None,
+    recentre: bool=False,
+    zorder: float=1,
+    **kwargs,
+):
+    """
+    Draws a 2-D field into an existing cartopy GeoAxes and returns the artist, so that several
+    maps, colour bars and text can share one figure. plot1xr and plotPanel draw through it.
+    The data CRS is PlateCarree. The axes extent is not changed by this function except by the
+    autoscaling of pcolormesh, which shrinks the view to the data: call ax.set_global() or
+    ax.set_extent() AFTER drawing (map_canvas axes are already global and pcolormesh keeps that).
+    :param ax: cartopy GeoAxes to draw into
+    :param da: xarray.DataArray with latitude and longitude coordinates (lat/latitude,
+               lon/longitude); singleton dims are squeezed, other dims raise ValueError
+    :param method: string, 'pcolormesh' (default, exact cells on any projection, rasterized) or
+                   'imshow' (fast, regular grids only, resampled onto a regrid mesh on
+                   non-cylindrical projections)
+    :param cmap: colour map name or object (ignored when levels/colors are given)
+    :param levels: optional class boundaries for a classified map (n + 1 values), with colors
+    :param colors: optional sequence of n class colours, one per class (see class_cmap). With
+                   levels and colors and no clip, values are clipped just inside the outer
+                   levels, so that +-inf and out-of-range values fill the end classes
+    :param vmin: optional float, lower bound of a continuous colour map; by default the
+                 minimum of the finite values (+-inf ignored)
+    :param vmax: optional float, upper bound (see vmin)
+    :param mask: optional boolean xarray.DataArray (aligned by coordinates) or array of the
+                 field's shape; True = keep, False = drawn as missing
+    :param clip: optional (lo, hi) applied to a copy of the data before drawing, e.g. to fold
+                 the +-inf of standardised indices into the end of the colour scale
+    :param recentre: bool, convert longitudes to -180..180 first (see recentre_lon; default False)
+    :param zorder: float, drawing order of the layer (default 1)
+    :param kwargs: passed to xarray's plot.pcolormesh or plot.imshow (e.g. add_colorbar=True,
+                   cbar_kwargs, alpha); add_colorbar defaults to False
+    :return: returns the matplotlib artist (QuadMesh or AxesImage)
+    """
+    if method not in ('pcolormesh', 'imshow'):
+        raise ValueError(f"map_layer: method must be 'pcolormesh' or 'imshow'; got '{method}'.")
+    if da.ndim > 2:
+        da = da.squeeze(drop=True)
+    if da.ndim != 2:
+        raise ValueError(f"map_layer: needs a 2-D field; got dims {da.dims}.")
+    if recentre:
+        da = recentre_lon(da)
+        if isinstance(mask, xr.DataArray):
+            mask = recentre_lon(mask)
+    # Masking (True = keep)
+    if mask is not None:
+        if isinstance(mask, xr.DataArray):
+            da = da.where(mask)
+        else:
+            mask = np.asarray(mask, dtype=bool)
+            if mask.shape != da.shape:
+                raise ValueError(f"map_layer: mask shape {mask.shape} differs from data shape {da.shape}.")
+            da = da.where(xr.DataArray(mask, dims=da.dims))
+    # Classified colour map: one colour per class, classes of any width
+    norm = None
+    if levels is not None or colors is not None:
+        if levels is None or colors is None:
+            raise ValueError("map_layer: levels and colors must be given together.")
+        cmap, norm = class_cmap(levels, colors)
+        if clip is None:
+            eps = 1e-6 * (levels[-1] - levels[0])
+            clip = (levels[0] + eps, levels[-1] - eps)
+    if clip is not None:
+        da = da.clip(clip[0], clip[1])
+    # Colour limits from finite values only (+-inf would make them infinite)
+    if norm is None:
+        if vmin is None or vmax is None:
+            lo, hi = _finite_range(da)
+            vmin = lo if vmin is None else vmin
+            vmax = hi if vmax is None else vmax
+        scale = dict(vmin=vmin, vmax=vmax)
+    else:
+        scale = dict(norm=norm)
+    lat, lon = _latlon_names(da)
+    kwargs.setdefault('add_colorbar', False)
+    if cmap is not None:
+        kwargs['cmap'] = cmap
+    common = dict(ax=ax, x=lon, y=lat, transform=ccrs.PlateCarree(), zorder=zorder)
+    # xarray titles the axes with the scalar coordinates (e.g. 'time = ...'): keep the caller's title
+    title = ax.get_title()
+    if method == 'imshow':
+        kwargs.setdefault('interpolation', 'nearest')
+        art = da.plot.imshow(**common, **scale, **kwargs)
+    else:
+        kwargs.setdefault('shading', 'auto')
+        kwargs.setdefault('rasterized', True)
+        art = da.plot.pcolormesh(**common, **scale, **kwargs)
+    ax.set_title(title)
+    return art
 
 # Function to plot a single map or an animation of an xarray.DataArray over a time-like dimension
 def plot1xr(
@@ -155,6 +444,13 @@ def plot1xr(
     animation_writer: Optional[str]=None,
     rotating_globe: bool=False,
     twin_globes: bool=False,
+    method: str='imshow',
+    recentre: bool=False,
+    clip: Optional[Sequence[float]]=None,
+    levels: Optional[Sequence[float]]=None,
+    colors: Optional[Sequence[Any]]=None,
+    mask=None,
+    ax=None,
 ):
     """
     Plots a single static map, an animation, or a composite figure from an xarray.DataArray
@@ -217,7 +513,8 @@ def plot1xr(
                   True (default None)
     :param proj: cartopy projection for the map axes (default ccrs.PlateCarree(central_longitude=0));
                  ignored in twin_globes and rotating_globe modes which always use Orthographic
-    :param extent: optional sequence [west, east, south, north] in degrees (default None)
+    :param extent: optional [west, east, south, north] in degrees, or 'global' for the whole
+                   globe (ax.set_global); applied after the data are drawn (default None)
     :param draw_background_map: bool indicating whether to draw the blue-marble background
                                 (default False)
     :param draw_coastlines: bool indicating whether to draw coastlines (default False)
@@ -250,6 +547,19 @@ def plot1xr(
                            longitude across the animation frames (default False)
     :param twin_globes: bool indicating whether to render two Orthographic views
                         (front and back hemispheres) side-by-side (default False)
+    :param method: string, 'imshow' (default, as before) or 'pcolormesh' (exact cells on any
+                   projection; use it for global maps on Equal Earth and for irregular grids)
+    :param recentre: bool, convert longitudes to -180..180 before drawing (default False)
+    :param clip: optional (lo, hi) applied to a copy of the data before drawing; folds the +-inf
+                 of standardised indices into the ends of the colour scale
+    :param levels: optional class boundaries for a classified map with unequal class widths,
+                   given with colors (one colour per class, len(levels) - 1); replaces
+                   cmap_discrete, and +-inf fill the end classes
+    :param colors: optional sequence of class colours (see levels)
+    :param mask: optional boolean xarray.DataArray or array of the map's shape, True = keep
+    :param ax: optional cartopy GeoAxes to draw one static map into (no figure is created and
+               the axes are not cleared); not combinable with animated, rotating_globe or
+               twin_globes. The figure of ax is returned
     :return: returns the matplotlib.figure.Figure object. The function does NOT call
              plt.show(); in Jupyter the figure auto-renders when the function call is the
              last expression of a cell. In scripts, call plt.show() explicitly if needed.
@@ -293,6 +603,23 @@ def plot1xr(
         warnings.warn(
             "plot1xr: composite_labels is ignored when composite_steps=False."
         )
+    # Validating the drawing-target and classified-map arguments
+    target_ax = ax
+    if target_ax is not None and (animated or rotating_globe or twin_globes):
+        raise ValueError(
+            "plot1xr: ax= draws one static map into an existing axes and cannot be combined "
+            "with animated, rotating_globe or twin_globes."
+        )
+    if (levels is None) != (colors is None):
+        raise ValueError("plot1xr: levels and colors must be given together.")
+    if levels is not None and (composite_steps or cmap_discrete):
+        raise ValueError("plot1xr: levels/colors replace cmap_discrete and cannot be used with composite_steps.")
+    if method not in ('imshow', 'pcolormesh'):
+        raise ValueError(f"plot1xr: method must be 'imshow' or 'pcolormesh'; got '{method}'.")
+    if recentre and var is not None:
+        var = recentre_lon(var)
+        if isinstance(mask, xr.DataArray):
+            mask = recentre_lon(mask)
     # Tracking whether vmin/vmax were user-supplied, to decide later whether the
     # colorbar 'extend' arrows are physically meaningful
     vmin_user_supplied = vmin is not None
@@ -317,10 +644,11 @@ def plot1xr(
     if var is not None and title is None:
         title = var.attrs.get('long_name', '')
     # Resolving the colormap range lazily (avoid materialising dask-backed arrays)
-    if vmin is None and var is not None:
-        vmin = float(var.min(skipna=True).compute()) if hasattr(var.data, 'compute') else float(np.nanmin(var))
-    if vmax is None and var is not None:
-        vmax = float(var.max(skipna=True).compute()) if hasattr(var.data, 'compute') else float(np.nanmax(var))
+    # (finite values only: the +-inf of standardised indices would make the limits infinite)
+    if var is not None and levels is None and (vmin is None or vmax is None):
+        lo, hi = _finite_range(var if clip is None else var.clip(clip[0], clip[1]))
+        vmin = lo if vmin is None else vmin
+        vmax = hi if vmax is None else vmax
     # Resolving the discrete colormap if requested
     if cmap_discrete:
         if alpha is not None:
@@ -364,14 +692,17 @@ def plot1xr(
             facecolor='none',
         )
     # Creating the figure
-    fig = plt.figure(figsize=(width, height), constrained_layout=True)
+    fig = target_ax.figure if target_ax is not None else plt.figure(figsize=(width, height), constrained_layout=True)
 
     # Inner function rendering one frame; called once for static and once per animation frame
     def animate(t):
-        fig.clear()
+        if target_ax is None:
+            fig.clear()
         for i in range(il):
-            # Selecting the projection for this subplot
-            if not rotating_globe:
+            # Selecting the projection for this subplot (or the caller's axes)
+            if target_ax is not None:
+                ax = target_ax
+            elif not rotating_globe:
                 if twin_globes:
                     if i == 0:
                         ax = fig.add_subplot(121, projection=ccrs.Orthographic(
@@ -403,8 +734,6 @@ def plot1xr(
             if draw_gridlines:
                 ax.gridlines(draw_labels=draw_gridlines_labels, linewidth=0.6,
                              color=gridlines_edgecolor, alpha=0.5, linestyle='--')
-            if extent is not None:
-                ax.set_extent(extent)
             # Plotting the data
             img = None
             if var is not None:
@@ -425,17 +754,18 @@ def plot1xr(
                         jt = plotstep[j]
                         if use_legend:
                             # No per-slice colorbar; legend will be added after the loop
-                            img = vplt.sel(time=jt).plot.imshow(
-                                ax=ax, transform=ccrs.PlateCarree(),
-                                cmap=colors.ListedColormap(cmap.colors[j]),
-                                vmin=vmin, vmax=vmax, interpolation='nearest',
+                            img = map_layer(
+                                ax, vplt.sel(time=jt), method=method,
+                                cmap=mcolors.ListedColormap(cmap.colors[j]),
+                                vmin=vmin, vmax=vmax, mask=mask, clip=clip,
                                 add_colorbar=False,
                             )
                         else:
-                            img = vplt.sel(time=jt).plot.imshow(
-                                ax=ax, transform=ccrs.PlateCarree(),
-                                cmap=colors.ListedColormap(cmap.colors[j]),
-                                vmin=vmin, vmax=vmax, interpolation='nearest',
+                            img = map_layer(
+                                ax, vplt.sel(time=jt), method=method,
+                                cmap=mcolors.ListedColormap(cmap.colors[j]),
+                                vmin=vmin, vmax=vmax, mask=mask, clip=clip,
+                                add_colorbar=True,
                                 cbar_kwargs={'shrink': 0.6, 'pad': pad,
                                              'orientation': cmap_orientation,
                                              'extend': cbar_extend},
@@ -457,9 +787,10 @@ def plot1xr(
                         vplt = var.isel(time=t)
                     except (KeyError, ValueError):
                         vplt = var
-                    img = vplt.plot.imshow(
-                        ax=ax, transform=ccrs.PlateCarree(),
-                        cmap=cmap, vmin=vmin, vmax=vmax, interpolation='nearest',
+                    img = map_layer(
+                        ax, vplt, method=method, cmap=cmap, levels=levels, colors=colors,
+                        vmin=vmin, vmax=vmax, mask=mask, clip=clip,
+                        add_colorbar=True,
                         cbar_kwargs={'shrink': 0.6, 'pad': pad,
                                      'orientation': cmap_orientation,
                                      'extend': cbar_extend},
@@ -480,6 +811,9 @@ def plot1xr(
                             scatter_points['name'][j], size=8, color='black',
                             transform=ccrs.PlateCarree(), ha='left', va='bottom',
                             path_effects=[pe.withStroke(linewidth=4, foreground='white')])
+            # Applying the extent AFTER drawing: pcolormesh (and scatter) autoscale the view
+            # to the data, which crops a global Equal Earth frame to the data's latitudes
+            _apply_extent(ax, extent)
             # Building the per-frame title and timestep subtitle
             # In animation mode, the title (constant) and the timestep (per-frame) are
             # rendered as two separate text artists with a clear visual hierarchy:
@@ -576,6 +910,12 @@ def plotPanel(
     height: float=4,
     save: bool=False,
     file_name: str='plotPanel.png',
+    method: str='imshow',
+    recentre: bool=False,
+    clip: Optional[Sequence[float]]=None,
+    levels: Optional[Sequence[float]]=None,
+    colors: Optional[Sequence[Any]]=None,
+    mask=None,
 ):
     """
     Plots a panel of maps showing successive timesteps of an xarray.DataArray on a single
@@ -605,7 +945,8 @@ def plotPanel(
                              'vertical'); default 'horizontal'
     :param alpha: optional float representing a uniform alpha applied when cmap_discrete is True
     :param proj: cartopy projection for the panel axes (default ccrs.PlateCarree(central_longitude=0))
-    :param extent: optional sequence [west, east, south, north] in degrees (default None)
+    :param extent: optional [west, east, south, north] in degrees, or 'global'; applied after the
+                   data are drawn (default None)
     :param draw_background_map: bool indicating whether to draw the blue-marble background (default False)
     :param draw_coastlines: bool indicating whether to draw coastlines (default False)
     :param coastlines_edgecolor: string representing the coastlines colour (default 'black')
@@ -619,6 +960,12 @@ def plotPanel(
     :param height: float representing the figure height in inches (default 4)
     :param save: bool indicating whether to save the figure (default False)
     :param file_name: string representing the output path (default 'plotPanel.png')
+    :param method: string, 'imshow' (default) or 'pcolormesh' (see plot1xr)
+    :param recentre: bool, convert longitudes to -180..180 before drawing (default False)
+    :param clip: optional (lo, hi) applied to a copy of the data before drawing
+    :param levels: optional class boundaries for a classified map, with colors (see plot1xr)
+    :param colors: optional sequence of class colours, one per class
+    :param mask: optional boolean xarray.DataArray or array of the map's shape, True = keep
     :return: returns the matplotlib.figure.Figure object. The function does NOT call
              plt.show(); in Jupyter the figure auto-renders when the function call is the
              last expression of a cell. In scripts, call plt.show() explicitly if needed.
@@ -656,6 +1003,14 @@ def plotPanel(
         )
     if resolved_dim != 'time':
         var = var.rename({resolved_dim: 'time'})
+    if (levels is None) != (colors is None):
+        raise ValueError("plotPanel: levels and colors must be given together.")
+    if levels is not None and cmap_discrete:
+        raise ValueError("plotPanel: levels/colors replace cmap_discrete.")
+    if recentre:
+        var = recentre_lon(var)
+        if isinstance(mask, xr.DataArray):
+            mask = recentre_lon(mask)
     # Validating the panel layout against the available time steps
     n_panels = nrow * ncol
     max_index = (n_panels - 1) * plotstep
@@ -666,10 +1021,11 @@ def plotPanel(
             f"Reduce nrow*ncol or plotstep."
         )
     # Resolving the colormap range lazily (avoid materialising dask-backed arrays)
-    if vmin is None:
-        vmin = float(var.min(skipna=True).compute()) if hasattr(var.data, 'compute') else float(np.nanmin(var))
-    if vmax is None:
-        vmax = float(var.max(skipna=True).compute()) if hasattr(var.data, 'compute') else float(np.nanmax(var))
+    # (finite values only, as in plot1xr)
+    if levels is None and (vmin is None or vmax is None):
+        lo, hi = _finite_range(var if clip is None else var.clip(clip[0], clip[1]))
+        vmin = lo if vmin is None else vmin
+        vmax = hi if vmax is None else vmax
     # Determining the colorbar 'extend' setting (arrows only when user clipped the range)
     if vmin_user_supplied and vmax_user_supplied:
         cbar_extend = 'both'
@@ -717,16 +1073,15 @@ def plotPanel(
         if draw_country_borders:
             ax.add_feature(country_borders, linewidth=0.8,
                            edgecolor=country_edgecolor, alpha=0.5)
-        if extent is not None:
-            ax.set_extent(extent)
         if draw_gridlines:
             ax.gridlines(draw_labels=draw_gridlines_labels, linewidth=0.6,
                          color=gridlines_edgecolor, alpha=0.5, linestyle='--')
         # Selecting the timestep for this panel and plotting (no per-panel colorbar)
         vplt = var.isel(time=i * plotstep)
-        img = vplt.plot.imshow(
-            ax=ax, transform=ccrs.PlateCarree(),
-            cmap=cmap, vmin=vmin, vmax=vmax, add_colorbar=False,
+        img = map_layer(
+            ax, vplt, method=method, cmap=cmap, levels=levels, colors=colors,
+            vmin=vmin, vmax=vmax, mask=mask, clip=clip, add_colorbar=False,
+            **({'interpolation': 'antialiased'} if method == 'imshow' else {}),
         )
         # Plotting the scatter-point overlays
         if scatter_points is not None:
@@ -737,6 +1092,8 @@ def plotPanel(
                         scatter_points['name'][j], size=8, color='black',
                         transform=ccrs.PlateCarree(), ha='left', va='bottom',
                         path_effects=[pe.withStroke(linewidth=4, foreground='white')])
+        # Applying the extent after drawing (see plot1xr)
+        _apply_extent(ax, extent)
         # Setting the panel title from the time-coordinate value
         try:
             tlt = str(np.asarray(var.time[i * plotstep].dt.strftime("%Y-%m-%d")))
@@ -847,26 +1204,8 @@ def plot_regions_on_map(
     )
     ax.add_feature(countries, linewidth=0.5, zorder=1)
     # Drawing the bounding boxes and their labels
-    for name, (lon1, lon2, lat1, lat2) in boxes.items():
-        # Densifying the edges so they follow parallels and meridians on any projection
-        lons = np.linspace(lon1, lon2, 100)
-        lats = np.linspace(lat1, lat2, 100)
-        ring = np.concatenate([
-            np.column_stack([lons, np.full_like(lons, lat1)]),
-            np.column_stack([np.full_like(lats, lon2), lats]),
-            np.column_stack([lons[::-1], np.full_like(lons, lat2)]),
-            np.column_stack([np.full_like(lats, lon1), lats[::-1]]),
-        ])
-        ax.add_patch(mpatches.Polygon(
-            ring, closed=True,
-            facecolor='none', edgecolor=box_edgecolor, linewidth=box_linewidth,
-            transform=data_crs, zorder=3,
-        ))
-        ax.text(
-            (lon1 + lon2) / 2, (lat1 + lat2) / 2, str(name).upper(),
-            fontsize=label_fontsize, ha='center', va='center', color=label_color,
-            weight='bold', transform=data_crs, zorder=4,
-        )
+    draw_boxes(ax, boxes, edgecolor=box_edgecolor, linewidth=box_linewidth, labels=True,
+               label_color=label_color, label_fontsize=label_fontsize)
     # Formatting
     if draw_gridlines:
         gl = ax.gridlines(draw_labels=True, linestyle='--', alpha=0.5)
@@ -877,3 +1216,558 @@ def plot_regions_on_map(
     if save:
         fig.savefig(file_name, bbox_inches='tight')
     return fig
+
+# Function to draw [lon1, lon2, lat1, lat2] boxes into an existing cartopy axes
+def draw_boxes(
+    ax,
+    boxes,
+    edgecolor='red',
+    linewidth: float=2,
+    linestyle='-',
+    alpha: float=1.0,
+    labels=False,
+    label_color='darkred',
+    label_fontsize: float=12,
+    zorder: float=3,
+):
+    """
+    Draws rectangular regions as outlines whose edges follow parallels and meridians on any
+    projection (edges densified to 100 points).
+    :param ax: cartopy GeoAxes to draw into
+    :param boxes: dict {name: bbox} or a sequence of bboxes; each bbox is [lon1, lon2, lat1, lat2]
+                  in degrees on -180..180, or the tracking-workflow form [[lon1, lon2, lat1, lat2], ...]
+                  (extra elements ignored)
+    :param edgecolor: outline colour (default 'red')
+    :param linewidth: float, outline width in points (default 2)
+    :param linestyle: matplotlib line style, e.g. '-', '--' or (0, (3, 2)) (default '-')
+    :param alpha: float, outline opacity (default 1)
+    :param labels: False (default), True to write the upper-cased dict keys at the box centres,
+                   or a sequence of label strings, one per box
+    :param label_color: label colour (default 'darkred')
+    :param label_fontsize: float, label font size (default 12)
+    :param zorder: float, drawing order of the outlines (labels are drawn at zorder + 1)
+    :return: returns the list of matplotlib.patches.Polygon, one per box
+    """
+    if isinstance(boxes, dict):
+        names, values = list(boxes.keys()), list(boxes.values())
+    else:
+        values = list(boxes)
+        names = [str(i) for i in range(len(values))]
+    if labels is True:
+        texts = [str(n).upper() for n in names]
+    elif labels is False or labels is None:
+        texts = None
+    else:
+        texts = list(labels)
+        if len(texts) != len(values):
+            raise ValueError(f"draw_boxes: {len(texts)} labels for {len(values)} boxes.")
+    data_crs = ccrs.PlateCarree()
+    patches = []
+    for k, value in enumerate(values):
+        lon1, lon2, lat1, lat2 = _normalise_box(value, 'draw_boxes')
+        lons = np.linspace(lon1, lon2, 100)
+        lats = np.linspace(lat1, lat2, 100)
+        ring = np.concatenate([
+            np.column_stack([lons, np.full_like(lons, lat1)]),
+            np.column_stack([np.full_like(lats, lon2), lats]),
+            np.column_stack([lons[::-1], np.full_like(lons, lat2)]),
+            np.column_stack([np.full_like(lats, lon1), lats[::-1]]),
+        ])
+        patch = mpatches.Polygon(
+            ring, closed=True, facecolor='none', edgecolor=edgecolor, linewidth=linewidth,
+            linestyle=linestyle, alpha=alpha, transform=data_crs, zorder=zorder,
+        )
+        ax.add_patch(patch)
+        patches.append(patch)
+        if texts is not None:
+            ax.text((lon1 + lon2) / 2, (lat1 + lat2) / 2, texts[k], fontsize=label_fontsize,
+                    ha='center', va='center', color=label_color, weight='bold',
+                    transform=data_crs, zorder=zorder + 1)
+    return patches
+
+# Function to apply a display style to a cartopy map axes
+def style_map_axes(ax, style=None, coastlines: bool=False):
+    """
+    Applies a style's background and outline colours to a GeoAxes, and optionally draws the
+    coastlines in the style's colour and width.
+    :param ax: cartopy GeoAxes
+    :param style: style name or dict (see get_style); default: the figure's style or 'light'
+    :param coastlines: bool, draw coastlines (default False)
+    :return: returns the resolved style dict
+    """
+    st = _fig_style(ax.figure, style)
+    ax.set_facecolor(st['bg'])
+    ax.spines['geo'].set_edgecolor(st['outline'])
+    if coastlines:
+        ax.coastlines(linewidth=st['coast_lw'], color=st['coast'])
+    return st
+
+# Function to apply a display style to a colour bar
+def style_colorbar(cb, style=None, label: Optional[str]=None, fontsize: Optional[float]=None):
+    """
+    Colours the ticks, tick labels, outline and label of a colour bar with a style.
+    :param cb: matplotlib Colorbar
+    :param style: style name or dict (see get_style); default: the figure's style or 'light'
+    :param label: optional colour-bar label
+    :param fontsize: optional tick-label size (default: the style's 'colorbar_size'); the label
+                     is one point larger
+    :return: returns the colour bar
+    """
+    st = _fig_style(cb.ax.figure, style)
+    fs = fontsize or st['colorbar_size']
+    cb.ax.tick_params(colors=st['fg'], labelsize=fs)
+    cb.outline.set_edgecolor(st['bg'])
+    if label is not None:
+        cb.set_label(label, color=st['fg'], fontsize=fs + 1)
+    return cb
+
+# Function to draw a classified colour bar with one label per class
+def class_colorbar(
+    fig,
+    mappable,
+    cax_rect: Sequence[float],
+    labels: Sequence[str],
+    end_labels: Optional[Sequence[str]]=('drier', 'wetter'),
+    end_colors: Optional[Sequence[Any]]=None,
+    style=None,
+    fontsize: Optional[float]=None,
+):
+    """
+    Draws a horizontal colour bar for a classified map (one colour per class, classes of any
+    width) with one label centred under each class and optional captions at both ends.
+    :param fig: matplotlib Figure
+    :param mappable: the artist returned by map_layer for a classified map, or a tuple
+                     (cmap, norm) with a BoundaryNorm (see class_cmap)
+    :param cax_rect: [left, bottom, width, height] of the colour bar in figure fractions
+    :param labels: one label per class
+    :param end_labels: optional (left, right) captions placed under the bar ends (default
+                       ('drier', 'wetter')); None for none
+    :param end_colors: optional (left, right) caption colours (default: first and last class colours)
+    :param style: style name or dict (see get_style); default: the figure's style or 'light'
+    :param fontsize: optional label size (default: the style's 'colorbar_size')
+    :return: returns the matplotlib Colorbar
+    """
+    st = _fig_style(fig, style)
+    if isinstance(mappable, tuple):
+        cmap, norm = mappable
+    else:
+        cmap, norm = mappable.get_cmap(), mappable.norm
+    if not isinstance(norm, mcolors.BoundaryNorm):
+        raise ValueError("class_colorbar: needs a classified map (BoundaryNorm), e.g. from map_layer(levels=..., colors=...).")
+    bounds = np.asarray(norm.boundaries, dtype=float)
+    if len(labels) != len(bounds) - 1:
+        raise ValueError(f"class_colorbar: {len(labels)} labels for {len(bounds) - 1} classes.")
+    fs = fontsize or st['colorbar_size']
+    cax = fig.add_axes(cax_rect)
+    sm = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
+    cb = fig.colorbar(sm, cax=cax, orientation='horizontal')
+    cb.set_ticks(list((bounds[:-1] + bounds[1:]) / 2), labels=list(labels))
+    cb.ax.tick_params(colors=st['fg'], labelsize=fs, length=0)
+    cb.outline.set_edgecolor(st['bg'])
+    if end_labels is not None:
+        if end_colors is None:
+            end_colors = (cmap(0), cmap(cmap.N - 1))
+        x0, y0, w, h = cax_rect
+        fig.text(x0, y0 - h, end_labels[0], color=end_colors[0], fontsize=fs + 1, va='top', weight='bold')
+        fig.text(x0 + w, y0 - h, end_labels[1], color=end_colors[1], fontsize=fs + 1, va='top', ha='right', weight='bold')
+    return cb
+
+# Function to build a fixed-layout canvas of map axes
+def map_canvas(
+    size_px: Sequence[int]=(1080, 1350),
+    dpi: int=100,
+    style='dark',
+    maps: Optional[Dict[str, Any]]=None,
+    global_extent: bool=True,
+):
+    """
+    Builds a figure with map axes at fixed positions (figure fractions, as in fig.add_axes),
+    instead of constrained_layout, which moves axes between frames and makes animations jitter.
+    Every frame built with the same arguments is pixel-identical outside the data.
+    :param size_px: (width, height) in pixels (default (1080, 1350), 4:5 portrait); even values
+                    are needed for an H.264 video (see assemble_video)
+    :param dpi: int, dots per inch; the figure size in inches is size_px / dpi (default 100)
+    :param style: style name or dict (see get_style), stored on the figure so that add_header,
+                  add_footer, callout and the colour-bar helpers use it by default (default 'dark')
+    :param maps: dict {name: ([left, bottom, width, height], projection)}; e.g.
+                 {'main': ([0.01, 0.47, 0.98, 0.39], ccrs.EqualEarth())}
+    :param global_extent: bool, set each map to the whole globe (default True)
+    :return: returns (figure, dict of GeoAxes by name). Save with fig.savefig(path, dpi=dpi)
+    """
+    st = get_style(style)
+    w, h = size_px
+    fig = plt.figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor=st['bg'])
+    fig._xnc_style = st
+    axes = {}
+    for name, (rect, proj) in (maps or {}).items():
+        ax = fig.add_axes(rect, projection=proj)
+        style_map_axes(ax, st)
+        if global_extent:
+            ax.set_global()
+        axes[name] = ax
+    return fig, axes
+
+# Function to write a header (title, subtitle and time label) on a canvas
+def add_header(
+    fig,
+    title: str,
+    subtitle: Optional[str]=None,
+    time_label: Optional[str]=None,
+    style=None,
+    x: float=0.05,
+    top: float=0.955,
+):
+    """
+    Writes a bold title and a muted subtitle at the top left and a bold time label at the right.
+    :param fig: matplotlib Figure (e.g. from map_canvas)
+    :param title: title text
+    :param subtitle: optional subtitle text, below the title
+    :param time_label: optional right-aligned text below the subtitle (e.g. from step_label)
+    :param style: style name or dict (see get_style); default: the figure's style or 'light'
+    :param x: float, left margin in figure fraction; the time label is aligned at 1 - x (default 0.05)
+    :param top: float, top of the title in figure fraction (default 0.955)
+    :return: returns a dict of the Text artists ('title', 'subtitle', 'time_label')
+    """
+    st = _fig_style(fig, style)
+    out = {'title': fig.text(x, top, title, color=st['fg'], fontsize=st['title_size'], weight='bold', va='top')}
+    if subtitle:
+        out['subtitle'] = fig.text(x, top - 0.045, subtitle, color=st['muted'], fontsize=st['subtitle_size'], va='top')
+    if time_label:
+        out['time_label'] = fig.text(1 - x, top - 0.09, time_label, color=st['fg'], fontsize=st['time_size'],
+                                     ha='right', va='top', weight='bold')
+    return out
+
+# Function to write footer text blocks on a canvas
+def add_footer(
+    fig,
+    lines: Sequence[str],
+    style=None,
+    x: float=0.05,
+    y: Optional[Sequence[float]]=None,
+):
+    """
+    Writes footer text blocks at the bottom left: every block but the last in the muted
+    colour (e.g. data credit), the last in the foreground colour (e.g. a package line).
+    :param fig: matplotlib Figure (e.g. from map_canvas)
+    :param lines: sequence of text blocks (a block may contain newlines)
+    :param style: style name or dict (see get_style); default: the figure's style or 'light'
+    :param x: float, left margin in figure fraction (default 0.05)
+    :param y: optional top positions of the blocks in figure fraction; by default the last
+              block at 0.03 and the others 0.045 apart above it
+    :return: returns the list of Text artists
+    """
+    st = _fig_style(fig, style)
+    n = len(lines)
+    if y is None:
+        y = [0.03 + 0.045 * (n - 1 - k) for k in range(n)]
+    if len(y) != n:
+        raise ValueError(f"add_footer: {len(y)} positions for {n} blocks.")
+    out = []
+    for k, (text, yk) in enumerate(zip(lines, y)):
+        last = k == n - 1
+        out.append(fig.text(x, yk, text, color=st['fg'] if last else st['muted'],
+                            fontsize=st['footer_size'] + (1 if last else 0), va='top', linespacing=1.4))
+    return out
+
+def _get_renderer(fig):
+    """Renderer of a figure, for measuring text extents before saving."""
+    if hasattr(fig.canvas, 'get_renderer'):
+        return fig.canvas.get_renderer()
+    return fig._get_renderer()
+
+def _keep_inside(ann, keep_out=None, margin_pt: float=4, max_iter: int=8):
+    """
+    Shifts a call-out's text box (in offset points) so that it lies inside the figure and
+    outside the keep-out rectangles ([left, bottom, width, height] in figure fractions).
+    """
+    from matplotlib.text import Text
+    fig = ann.figure
+    renderer = _get_renderer(fig)
+    W, H = fig.bbox.width, fig.bbox.height
+    px_per_pt = fig.dpi / 72.0
+    pad = 0.55 * ann.get_fontsize() * px_per_pt   # boxstyle round,pad=0.55 (in font sizes)
+    m = margin_pt * px_per_pt
+    rects = [(r[0] * W, r[1] * H, (r[0] + r[2]) * W, (r[1] + r[3]) * H) for r in (keep_out or [])]
+    for _ in range(max_iter):
+        ann.update_positions(renderer)
+        tb = Text.get_window_extent(ann, renderer)
+        x0, y0, x1, y1 = tb.x0 - pad, tb.y0 - pad, tb.x1 + pad, tb.y1 + pad
+        dx = dy = 0.0
+        # Inside the figure
+        if x0 < m:
+            dx = m - x0
+        elif x1 > W - m:
+            dx = (W - m) - x1
+        if y0 < m:
+            dy = m - y0
+        elif y1 > H - m:
+            dy = (H - m) - y1
+        # Outside the keep-out rectangles: the smallest move that clears the first overlap
+        if dx == 0 and dy == 0:
+            for rx0, ry0, rx1, ry1 in rects:
+                if x0 < rx1 + m and x1 > rx0 - m and y0 < ry1 + m and y1 > ry0 - m:
+                    moves = [((rx0 - m) - x1, 0.0), ((rx1 + m) - x0, 0.0), (0.0, (ry0 - m) - y1), (0.0, (ry1 + m) - y0)]
+                    moves = [mv for mv in moves if m <= x0 + mv[0] and x1 + mv[0] <= W - m
+                             and m <= y0 + mv[1] and y1 + mv[1] <= H - m] or moves
+                    dx, dy = min(moves, key=lambda mv: abs(mv[0]) + abs(mv[1]))
+                    break
+        if dx == 0 and dy == 0:
+            break
+        xa, ya = ann.xyann
+        ann.xyann = (xa + dx / px_per_pt, ya + dy / px_per_pt)
+    return ann
+
+# Function to draw a call-out box with a leader line to a point on a map
+def callout(
+    ax,
+    lon: float,
+    lat: float,
+    text: str,
+    offset_pt: Sequence[float]=(0, 0),
+    *,
+    title: Optional[str]=None,
+    source: Optional[str]=None,
+    wrap: int=34,
+    style=None,
+    compact: bool=False,
+    keep_out: Optional[Sequence[Sequence[float]]]=None,
+    fontsize: Optional[float]=None,
+    zorder: float=10,
+):
+    """
+    Draws a rounded text box offset from a map point, joined to it by a leader line, and moves
+    the box back inside the figure (and out of keep_out rectangles) if it would cross an edge.
+    Call it after the map extent is set (map_canvas axes are global). All wording is the caller's.
+    :param ax: cartopy GeoAxes
+    :param lon: float, longitude of the point (degrees)
+    :param lat: float, latitude of the point (degrees)
+    :param text: body text, wrapped at `wrap` characters (in compact mode: the whole one-line label)
+    :param offset_pt: (dx, dy) of the box centre from the point, in points (default (0, 0))
+    :param title: optional first line (e.g. 'SOMALIA  ·  January')
+    :param source: optional last line (e.g. a source and date), wrapped at wrap + 6 characters
+    :param wrap: int, wrap width of the body in characters (default 34)
+    :param style: style name or dict (see get_style); default: the figure's style or 'light'
+    :param compact: bool, one-line label without title, source or wrapping, in a smaller font
+                    (e.g. 'Somalia, Jan' on a summary frame) (default False)
+    :param keep_out: optional list of [left, bottom, width, height] figure-fraction rectangles
+                     the box must avoid (title, time label, colour bar)
+    :param fontsize: optional font size (default: the style's 'callout_size', 10 in compact mode)
+    :param zorder: float, drawing order (default 10)
+    :return: returns the matplotlib Annotation
+    """
+    st = _fig_style(ax.figure, style)
+    if compact:
+        label = text
+        fs = fontsize or 10
+    else:
+        parts = ([title] if title else []) + [textwrap.fill(text, wrap)]
+        if source:
+            parts.append(textwrap.fill(source, wrap + 6))
+        label = '\n'.join(parts)
+        fs = fontsize or st['callout_size']
+    ann = ax.annotate(
+        label, xy=(lon, lat), xycoords=ccrs.PlateCarree()._as_mpl_transform(ax),
+        xytext=tuple(offset_pt), textcoords='offset points', annotation_clip=False,
+        color=st['fg'], fontsize=fs, ha='center', va='center', linespacing=1.35, zorder=zorder,
+        bbox=dict(boxstyle='round,pad=0.55', fc=st['callout_face'], ec=st['accent'], lw=1.0, alpha=0.95),
+        arrowprops=dict(arrowstyle='-', color=st['accent'], lw=1.0, shrinkA=0, shrinkB=2),
+    )
+    _keep_inside(ann, keep_out)
+    return ann
+
+def _as_timestamp(ts):
+    """Pandas Timestamp for datetime-like input; cftime objects are returned unchanged."""
+    if hasattr(ts, 'calendar') and not isinstance(ts, pd.Timestamp):
+        return ts
+    return pd.Timestamp(ts)
+
+# Function to format a time step as a label by periodicity
+def step_label(ts, periodicity: str='dekadal') -> str:
+    """
+    Formats a time step for a figure label.
+    :param ts: datetime-like (numpy datetime64, pandas Timestamp, string or cftime datetime)
+    :param periodicity: 'dekadal' -> '11-20 August 2026' (the dekad containing ts, ending on
+                        the 10th, the 20th or the last day of the month), 'monthly' ->
+                        'August 2026', 'daily' -> '11 August 2026' (default 'dekadal')
+    :return: returns the label string
+    """
+    from .readnc import id_dekad
+    t = _as_timestamp(ts)
+    month_year = t.strftime('%B %Y')
+    if periodicity == 'monthly':
+        return month_year
+    if periodicity == 'daily':
+        return f"{t.day} {month_year}"
+    if periodicity != 'dekadal':
+        raise ValueError(f"step_label: periodicity must be 'dekadal', 'monthly' or 'daily'; got '{periodicity}'.")
+    tv = np.asarray([np.datetime64(t)]) if isinstance(t, pd.Timestamp) else np.asarray([t])
+    dekad = int(id_dekad(xr.DataArray(tv, dims='time'))[0])
+    start = ((dekad - 1) % 3) * 10 + 1
+    days_in_month = t.days_in_month if isinstance(t, pd.Timestamp) else t.daysinmonth
+    end = {1: 10, 11: 20, 21: days_in_month}[start]
+    return f"{start}-{end} {month_year}"
+
+def _time_le(a, b):
+    """a <= b for datetime-like values (numpy, pandas, strings or cftime)."""
+    a, b = _as_timestamp(a), _as_timestamp(b)
+    return a <= b
+
+# Function to composite time slices by region (each region frozen at its own date)
+def composite_by_region(
+    da,
+    t,
+    regions: Sequence[Dict[str, Any]],
+    *,
+    condition=None,
+    base: str='live',
+    time_dim: str='time',
+):
+    """
+    Builds the field shown at time t when each region keeps the values of its own date once
+    that date is reached (a spatial mosaic of time slices). Regions later in the list win
+    where they overlap.
+    :param da: xarray.DataArray with a time dimension and latitude/longitude coordinates
+    :param t: the time step to build (a value of da's time coordinate)
+    :param regions: list of dicts with 'time' (the region's own date, a value of the time
+                    coordinate) and either 'box' ([lon1, lon2, lat1, lat2], same longitude
+                    convention as da) or 'mask' (boolean DataArray on da's grid)
+    :param condition: optional callable on the region's slice returning a boolean DataArray;
+                      only cells where it holds are frozen (e.g. lambda x: x < -1)
+    :param base: 'live' (default: da at t elsewhere) or 'empty' (NaN outside the frozen regions)
+    :param time_dim: string, name of the time dimension (default 'time')
+    :return: returns a 2-D xarray.DataArray
+    """
+    if base not in ('live', 'empty'):
+        raise ValueError(f"composite_by_region: base must be 'live' or 'empty'; got '{base}'.")
+    live = da.sel({time_dim: t})
+    out = live.copy() if base == 'live' else xr.full_like(live, np.nan, dtype=float)
+    for r in regions:
+        if 'time' not in r:
+            raise ValueError("composite_by_region: each region needs a 'time'.")
+        if not _time_le(r['time'], t):
+            continue
+        sl = da.sel({time_dim: r['time']})
+        if 'mask' in r:
+            sel = r['mask']
+        elif 'box' in r:
+            sel = box_mask(sl, r['box'])
+        else:
+            raise ValueError("composite_by_region: each region needs a 'box' or a 'mask'.")
+        if condition is not None:
+            sel = sel & condition(sl)
+        out = out.where(~sel, sl.drop_vars(time_dim, errors='ignore'))
+    return out
+
+# Function to render frames in parallel
+def render_frames(
+    frame_fn,
+    steps: Sequence[Any],
+    out_dir: str,
+    ncores: int=4,
+    name: str='frame_{:03d}.png',
+    verbose: bool=True,
+):
+    """
+    Renders one image per step in parallel with joblib (explicit ncores). frame_fn(step, path)
+    must draw and save one frame and close its figure; it must be importable by the worker
+    processes (a module-level function), and the call must sit under
+    `if __name__ == "__main__":` in scripts.
+    :param frame_fn: callable(step, path) writing one frame to path
+    :param steps: sequence of steps (e.g. the time values to render)
+    :param out_dir: output folder (created if missing)
+    :param ncores: int, number of worker processes (default 4)
+    :param name: file-name pattern formatted with the frame index (default 'frame_{:03d}.png')
+    :param verbose: bool, print a summary (default True)
+    :return: returns the list of frame paths, in step order
+    """
+    try:
+        from joblib import Parallel, delayed
+    except ImportError as e:
+        raise ImportError("render_frames needs joblib (installed with the 'plots' extra: pip install joblib).") from e
+    os.makedirs(out_dir, exist_ok=True)
+    steps = list(steps)
+    paths = [os.path.join(out_dir, name.format(i)) for i in range(len(steps))]
+    Parallel(n_jobs=ncores)(delayed(frame_fn)(s, p) for s, p in zip(steps, paths))
+    if verbose:
+        print(f"  ... rendered {len(paths)} frames to {out_dir} with {ncores} processes")
+    return paths
+
+# Function to assemble frames into an H.264 video with the system ffmpeg
+def assemble_video(
+    frames: Sequence[str],
+    out_file: str,
+    fps: float=2,
+    hold_last: Optional[float]=None,
+    final_frame: Optional[str]=None,
+    codec: str='libx264',
+    crf: Optional[int]=20,
+    pix_fmt: str='yuv420p',
+    faststart: bool=True,
+    out_fps: int=30,
+    overwrite: bool=True,
+    verbose: bool=True,
+):
+    """
+    Assembles a sequence of images into a video with the system ffmpeg (no Python dependency):
+    the frames at `fps`, then the final frame held for `hold_last` seconds, both resampled to
+    `out_fps` and concatenated. Raises RuntimeError if ffmpeg is not on the PATH.
+    :param frames: sequence of image paths, in order, all of the same size
+    :param out_file: output path (e.g. 'animation.mp4')
+    :param fps: float, frames per second of the sequence (default 2)
+    :param hold_last: optional float, seconds to hold the final frame at the end (default None:
+                      no hold, or one frame duration when final_frame is given)
+    :param final_frame: optional image held at the end instead of the last frame (e.g. a summary)
+    :param codec: string, ffmpeg video codec (default 'libx264')
+    :param crf: optional int, constant rate factor of x264/x265, lower is better (default 20)
+    :param pix_fmt: string, pixel format (default 'yuv420p', widely playable, needs even width and height)
+    :param faststart: bool, move the index to the start of the file for web playback (default True)
+    :param out_fps: int, frame rate of the output stream (default 30)
+    :param overwrite: bool, overwrite out_file if it exists (default True)
+    :param verbose: bool, print a summary (default True)
+    :return: returns out_file
+    """
+    ffmpeg = shutil.which('ffmpeg')
+    if ffmpeg is None:
+        raise RuntimeError("assemble_video: ffmpeg not found on the PATH; install it (e.g. apt install ffmpeg).")
+    frames = [str(f) for f in frames]
+    if not frames:
+        raise ValueError("assemble_video: no frames given.")
+    if not overwrite and os.path.exists(out_file):
+        raise FileExistsError(f"assemble_video: {out_file} exists (overwrite=False).")
+    from PIL import Image
+    images = frames + ([str(final_frame)] if final_frame else [])
+    sizes = set()
+    for f in images:
+        with Image.open(f) as im:
+            sizes.add(im.size)
+    if len(sizes) != 1:
+        raise ValueError(f"assemble_video: frames differ in size: {sorted(sizes)}.")
+    w, h = sizes.pop()
+    if pix_fmt.startswith('yuv420') and (w % 2 or h % 2):
+        raise ValueError(f"assemble_video: {pix_fmt} needs even width and height; frames are {w} x {h}.")
+    if final_frame is not None and hold_last is None:
+        hold_last = 1.0 / fps
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, f in enumerate(frames):
+            os.symlink(os.path.abspath(f), os.path.join(tmp, f"f_{i:06d}.png"))
+        cmd = [ffmpeg, '-y', '-loglevel', 'error', '-framerate', str(fps), '-i', os.path.join(tmp, 'f_%06d.png')]
+        if hold_last:
+            last = os.path.abspath(final_frame or frames[-1])
+            cmd += ['-loop', '1', '-t', str(hold_last), '-i', last,
+                    '-filter_complex', f"[0:v]fps={out_fps},format={pix_fmt}[a];[1:v]fps={out_fps},format={pix_fmt}[b];"
+                                       f"[a][b]concat=n=2:v=1:a=0[v]", '-map', '[v]']
+        else:
+            cmd += ['-vf', f"fps={out_fps},format={pix_fmt}"]
+        cmd += ['-c:v', codec, '-pix_fmt', pix_fmt]
+        if crf is not None:
+            cmd += ['-crf', str(crf)]
+        if faststart:
+            cmd += ['-movflags', '+faststart']
+        cmd.append(str(out_file))
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"assemble_video: ffmpeg failed:\n{res.stderr.strip()}")
+    if verbose:
+        dur = len(frames) / fps + (hold_last or 0)
+        print(f"  ... wrote {out_file}: {len(frames)} frames at {fps} fps + {hold_last or 0} s hold = {dur:.1f} s, {w} x {h}")
+    return out_file

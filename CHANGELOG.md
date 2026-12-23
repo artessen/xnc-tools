@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Plotting, to compose multi-map figures and videos such as the 2026 drought animation:
+
+- New `map_layer(ax, da, ...)` draws one field into an existing cartopy axes; `plot1xr` and `plotPanel` draw through it with unchanged signatures, and `plot1xr` accepts `ax=` to draw one static map into a prepared axes.
+- `plot1xr` and `plotPanel`: `method='imshow' | 'pcolormesh'` (default unchanged), `recentre=True` for 0-360 longitudes, `clip=(lo, hi)`, `mask=`, and `levels`/`colors` for classified maps with classes of unequal width. Automatic colour limits ignore +-inf, and `levels`/`colors` fold +-inf into the end classes.
+- `extent='global'` and the extent applied after the data are drawn: `pcolormesh` autoscales the view to the data, which cropped a global Equal Earth frame to the data's latitudes when the extent was set first. (The crop could not be reproduced with the previous `imshow`-only `plot1xr`.)
+- New `class_cmap`, `class_colorbar` and the display preset `STANDARDISED_INDEX_CLASSES`; `map_canvas`, `add_header`, `add_footer`, `get_style`, `style_map_axes`, `style_colorbar` with `'dark'` and `'light'` styles; `draw_boxes` (now used by `plot_regions_on_map`); `callout` with automatic placement inside the figure and outside keep-out rectangles; `land_mask`, `box_mask`, `combine_masks`, `recentre_lon`; `step_label` for dekads, months and days; `composite_by_region` for spatial mosaics of time slices; `render_frames` (parallel, joblib) and `assemble_video` (H.264 through the system `ffmpeg`).
+- `joblib` added to the `plots` extra (used by `render_frames`).
+- Checked by rebuilding five frames of the 2026 drought animation with these functions: identical to the reference renders within anti-aliasing (at most 9 of 255 levels on 0.01 % of pixels).
+
 ## 1.0.0 (2026-12-14)
 
 First public release, from the JRC internal modules `aux_readnc.py` and `aux_plots.py`.

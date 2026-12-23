@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-plots = ["matplotlib", "cartopy", "seaborn"]
+plots = ["matplotlib", "cartopy", "seaborn", "joblib"]
 vector = ["geopandas>=0.14", "shapely>=2.0"]
 cftime = ["cftime"]
 test = ["pytest", "cftime", "regionmask"]
