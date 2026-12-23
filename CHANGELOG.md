@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-23)
 
 Plotting, to compose multi-map figures and videos such as the 2026 drought animation:
 

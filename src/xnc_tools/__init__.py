@@ -5,7 +5,7 @@ The core functions are imported eagerly. The plotting module needs the optional
 
     from xnc_tools.plots import plot1xr, plotPanel, plot_regions_on_map
 """
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 from .readnc import read_nc_xr, id_dekad, find_axes
 from .writenc import write_nc_xr
